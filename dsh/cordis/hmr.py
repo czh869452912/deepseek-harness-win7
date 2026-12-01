@@ -483,11 +483,16 @@ class ConfigWatcherService(Service):
             self._executing.reset(token)
 
     async def _poll_loop(self) -> None:
+        next_content_audit = 0.0
         while self._running:
             try:
                 # Debounce combines notifications; it must not delay observing
                 # the filesystem or joining exact configuration changes.
                 await asyncio.sleep(0.02)
+                now = time.monotonic()
+                audit_contents = now >= next_content_audit
+                if audit_contents:
+                    next_content_audit = now + 0.25
 
                 # 1. Check registered config files
                 for filename, registration in list(self._configs.items()):
@@ -506,6 +511,10 @@ class ConfigWatcherService(Service):
 
                     stamp = (metadata.st_mtime, metadata.st_size)
                     changed = last_mtime == 0.0 or stamp != (last_mtime, last_size)
+                    # Metadata changes are handled at the normal polling rate.
+                    # Audit unchanged metadata for rewrites that restore its stamp.
+                    if not changed and not audit_contents:
+                        continue
                     try:
                         with open(filename, "rb") as stream:
                             content = stream.read()

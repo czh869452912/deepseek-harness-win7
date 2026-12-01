@@ -221,6 +221,39 @@ function installColorMix() {
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
   const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, paletteResolutions: 0,
     invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
+  const containers = new Map();
+  let unmeasured = 0;
+  const containerObserver = typeof ResizeObserver === 'function' && new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const container = containers.get(entry.target);
+      if (!container) continue;
+      const box = entry.contentBoxSize?.[0];
+      // Chromium 108 supplies logical content-box sizes. Without them, keep
+      // the conservative text path because writing modes can change axes.
+      if (!box) continue;
+      const previous = container.box;
+      container.box = box;
+      if (!previous) unmeasured--;
+      else if (previous.inlineSize !== box.inlineSize ||
+          (container.type !== 'inline-size' && previous.blockSize !== box.blockSize)) schedule();
+    }
+  });
+  function trackContainer(element, type) {
+    const previous = containers.get(element);
+    if (!type || type === 'normal') {
+      if (previous) {
+        containerObserver.unobserve(element);
+        containers.delete(element);
+        if (!previous.box) unmeasured--;
+      }
+    } else if (!previous) {
+      containers.set(element, {type, box: null});
+      unmeasured++;
+      containerObserver.observe(element);
+    } else {
+      previous.type = type;
+    }
+  }
   function transcribe(text) {
     let out = '', from = 0, index;
     while ((index = text.indexOf('color-mix(', from)) >= 0) {
@@ -306,8 +339,14 @@ function installColorMix() {
     const started = performance.now();
     if (stylesDirty) styles();
     facts.refreshes++; syncMedia();
-    if (!expressions.size) {for (const element of [...scopes]) clear(element); return;}
+    if (!expressions.size) {
+      for (const element of [...scopes]) clear(element);
+      if (containerObserver) containerObserver.disconnect();
+      containers.clear(); unmeasured = 0;
+      return;
+    }
     for (const element of scopes) if (!element.isConnected) clear(element);
+    for (const element of containers.keys()) if (!element.isConnected) trackContainer(element, 'normal');
     const elementPalettes = new Map(), palettes = new Map(), activeNames = new Set(expressions.values());
     const tokenNames = [...tokens];
     const values = new Array(tokenNames.length);
@@ -319,6 +358,7 @@ function installColorMix() {
       facts.visited++;
       if (!element.style || element.tagName === 'STYLE' || element.tagName === 'SCRIPT') continue;
       const computed = getComputedStyle(element);
+      if (containerObserver) trackContainer(element, computed.containerType);
       const parentPalette = elementPalettes.get(element.parentElement);
       let inherited = parentPalette !== undefined;
       for (let index = 0; index < tokenNames.length; index++) {
@@ -397,6 +437,27 @@ function installColorMix() {
   }
   const sheetPrototype = StyleSheet.prototype;
   const disabledProperty = Object.getOwnPropertyDescriptor(sheetPrototype, 'disabled');
+  const restoreRuleMethods = [];
+  for (const prototype of [CSSStyleSheet.prototype, window.CSSGroupingRule?.prototype]) {
+    if (!prototype) continue;
+    for (const name of ['insertRule', 'deleteRule']) {
+      const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+      if (!descriptor?.configurable) continue;
+      const original = descriptor.value;
+      const wrapped = function (...args) {
+        const result = original.apply(this, args);
+        const owner = (this.parentStyleSheet || this).ownerNode;
+        if (owner?.ownerDocument === document && owner.isConnected && !own.has(owner)) invalidateStyles();
+        return result;
+      };
+      Object.defineProperty(prototype, name, {...descriptor, value: wrapped});
+      restoreRuleMethods.push(() => {
+        if (Object.getOwnPropertyDescriptor(prototype, name)?.value === wrapped) {
+          Object.defineProperty(prototype, name, descriptor);
+        }
+      });
+    }
+  }
   function setDisabled(value) {
     const before = disabledProperty.get.call(this);
     disabledProperty.set.call(this, value);
@@ -419,13 +480,21 @@ function installColorMix() {
           (node.nodeType === 1 && (node.matches(stylesheetNodes) || node.querySelector(stylesheetNodes)))))))) invalidateStyles();
     if (records.some(record => {
       if (own.has(record.target) || own.has(record.target.parentElement)) return false;
+      if (record.type === 'characterData' && containerObserver && !unmeasured &&
+          record.target.nodeType === Node.TEXT_NODE && record.oldValue && record.target.data) {
+        const parent = record.target.parentElement;
+        // Nonempty text cannot change :empty. Text still participates in
+        // directionality and in the values of some form controls.
+        if (parent?.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+            !parent.closest('style,textarea,option,bdi,[dir="auto" i]')) return false;
+      }
       if (record.type === 'attributes' && record.attributeName === 'style' && written.get(record.target) === record.target.getAttribute('style')) return false;
       if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every(node => own.has(node))) return false;
       return true;
     })) schedule();
   });
-  observer.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['class', 'style', 'href', 'rel', 'media', 'type', 'title', 'nonce', 'disabled', 'data-theme', 'data-dsw-theme', 'data-ds-dark-theme']});
+  observer.observe(document, {subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true,
+    attributeFilter: ['class', 'style', 'dir', 'href', 'rel', 'media', 'type', 'title', 'nonce', 'disabled', 'data-theme', 'data-dsw-theme', 'data-ds-dark-theme']});
   for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.addEventListener(event, schedule, true);
   window.addEventListener('resize', schedule);
   for (const event of ['beforeprint', 'afterprint']) window.addEventListener(event, schedule);
@@ -433,9 +502,12 @@ function installColorMix() {
     if (disposed) return;
     disposed = true; facts.disposed = true;
     observer.disconnect(); cancelAnimationFrame(pendingFrame); cancelAnimationFrame(watchFrame);
+    if (containerObserver) containerObserver.disconnect();
+    containers.clear();
     if (Object.getOwnPropertyDescriptor(sheetPrototype, 'disabled')?.set === setDisabled) {
       Object.defineProperty(sheetPrototype, 'disabled', disabledProperty);
     }
+    for (const restore of restoreRuleMethods) restore();
     for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.removeEventListener(event, schedule, true);
     window.removeEventListener('resize', schedule);
     for (const event of ['beforeprint', 'afterprint']) window.removeEventListener(event, schedule);

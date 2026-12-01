@@ -68,7 +68,7 @@ class Client:
 CASES=['echo','queued','overflow','after-end','cancel','unknown','duplicate','invalid','binary','peer-left','failure','cycle','compression','no-negotiation','heartbeat']
 
 
-async def observe():
+async def observe(cases=CASES, compression_size=4096):
     from dsh.cordis import Context
     from dsh.host.webserver.webserver import WebServerService
     from dsh.host.connection.peer import Peer
@@ -76,7 +76,7 @@ async def observe():
     from dsh.typert.remote import remote_error_of
     from dsh.typert.rpc_result import json_projection
     rows=[]
-    for name in CASES:
+    for name in cases:
         ctx=Context();server=WebServerService(ctx,host='127.0.0.1',port=0);peer=Peer(ctx,dict(principal=dict(kind='owner')))
         retired=asyncio.Event();gate=asyncio.Event();windows=[]
         async def opener(endpoint,payload,uplink,trusted,control,window):
@@ -99,7 +99,8 @@ async def observe():
                 finally:retired.set()
             return source()
         def failure(error):return remote_error_of(error) or dict(code='fixture/error',message=str(error),details={})
-        mux=DuplexStreamMux(opener,failure,heartbeat_ms=20 if name=='heartbeat' else 10000,inbox_bytes=8192 if name in ('compression','no-negotiation') else 200,compression=name in ('compression','no-negotiation'))
+        inbox = max(8192, compression_size + 1024) if name in ('compression','no-negotiation') else 200
+        mux=DuplexStreamMux(opener,failure,heartbeat_ms=20 if name=='heartbeat' else 10000,inbox_bytes=inbox,compression=name in ('compression','no-negotiation'))
         server.register_upgrade('/api/remote.mux',lambda req,writer:mux.upgrade(req,writer,peer));await server.start()
         client=await Client().connect(server.listened_port,compression=name=='compression',auto_pong=name!='heartbeat')
         frames=[]
@@ -115,7 +116,7 @@ async def observe():
             else:
                 await take()
                 if name in ('echo','compression','no-negotiation'):
-                    await client.send(dict(type='item',streamId=key,value='x'*4096 if name in ('compression','no-negotiation') else '中文'))
+                    await client.send(dict(type='item',streamId=key,value='x'*compression_size if name in ('compression','no-negotiation') else '中文'))
                     await take();await client.send(dict(type='item',streamId=key));await take();await client.send(dict(type='end',streamId=key));await take()
                 elif name=='overflow':await client.send(dict(type='item',streamId=key,value='x'*201));await take()
                 elif name=='after-end':await client.send(dict(type='end',streamId=key));await client.send(dict(type='item',streamId=key,value=1));await take()

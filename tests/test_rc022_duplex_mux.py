@@ -1,5 +1,6 @@
 import pytest
 import asyncio
+import threading
 from types import SimpleNamespace
 from wsproto.connection import ConnectionState
 from wsproto.events import CloseConnection
@@ -25,6 +26,13 @@ async def test_actual_duplex_sockets_and_physical_lifetimes():
     assert rows['compression']['compressedFrames']==[False,True,False,False]
     assert rows['no-negotiation']['compressedFrames']==[False,False,False,False]
     assert rows['heartbeat']['heartbeatPings']==2
+
+
+@pytest.mark.asyncio
+async def test_compressed_large_frame_on_real_socket():
+    row, = await observe(['compression'], compression_size=100000)
+    assert row['frames'][1]['value'] == 'x' * 100000
+    assert row['compressedFrames'] == [False, True, False, False]
 
 
 class Writer:
@@ -77,6 +85,40 @@ async def test_large_unnegotiated_write_does_not_reset_heartbeat(negotiated):
     await mux.send(dict(type='item',streamId='s',value='x'*4096))
     assert mux.missed==(0 if negotiated else 2)
     assert len(encoded)==1
+
+
+@pytest.mark.asyncio
+async def test_large_deflate_leaves_loop_free_and_finishes_cancelled_frame_in_order():
+    mux, writer, _ = connection()
+    mux.deflate = SimpleNamespace(enabled=lambda: True)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def encode(event):
+        if len(event.data) > 65536:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(2)
+            return b'compressed'
+        return b'next'
+
+    mux.codec.send = encode
+    large = asyncio.create_task(mux.send(dict(type='item', streamId='s', value='x' * 65536)))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        assert mux.codec_lock.locked() and not writer.writes
+        large.cancel()
+        next_frame = asyncio.create_task(mux.send(dict(type='item', streamId='t', value='next')))
+        await asyncio.sleep(0)
+        assert not next_frame.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await large
+        await next_frame
+        assert writer.writes == [b'compressed', b'next']
+    finally:
+        release.set()
+        await asyncio.gather(large, return_exceptions=True)
 
 
 @pytest.mark.asyncio

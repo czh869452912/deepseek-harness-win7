@@ -20,6 +20,7 @@ from dsh.typert.uplink_inbox import UplinkInbox
 
 
 _COMPRESSION_THRESHOLD = 1024
+_WORKER_FRAME_THRESHOLD = 64 * 1024
 
 
 def _large_text(text):
@@ -115,6 +116,7 @@ class DuplexConnection:
     def __init__(self, owner, request, writer, peer, on_close=None):
         self.owner, self.request, self.writer, self.peer = owner, request, writer, peer
         self.codec, self.lock, self.streams = WSConnection(ConnectionType.SERVER), asyncio.Lock(), {}
+        self.codec_lock = asyncio.Lock()
         self.closed, self.missed = False, 0
         self.deflate = None
         self.peer_closes = set()
@@ -124,14 +126,39 @@ class DuplexConnection:
         self.missed = 0
 
     async def send_event(self, event, activity=False):
+        compress = (self.deflate is not None and self.deflate.enabled() and
+                    isinstance(event, TextMessage) and _large_text(event.data))
         async with self.lock:
-            if self.closed or self.writer.is_closing():
-                raise ConnectionError('api gateway: Remote stream socket is closed')
-            self.writer.write(self.codec.send(event))
+            async with self.codec_lock:
+                if self.closed or self.writer.is_closing():
+                    raise ConnectionError('api gateway: Remote stream socket is closed')
+                cancellation = None
+                if compress and len(event.data) >= _WORKER_FRAME_THRESHOLD:
+                    pending = asyncio.get_running_loop().run_in_executor(None, self.codec.send, event)
+                    while True:
+                        try:
+                            frame = await asyncio.shield(pending)
+                            break
+                        except asyncio.CancelledError as error:
+                            if pending.cancelled():
+                                raise
+                            # Finish this frame under the codec lock so the next
+                            # frame shares the same deflate history as the peer.
+                            cancellation = error
+                else:
+                    frame = self.codec.send(event)
+                if self.writer.is_closing():
+                    if cancellation is not None:
+                        raise cancellation
+                    raise ConnectionError('api gateway: Remote stream socket is closed')
+                self.writer.write(frame)
+                if cancellation is not None:
+                    raise cancellation
             transport = getattr(self.writer, 'transport', None)
             queued = transport is not None and transport.get_write_buffer_size() > 0
             await self.writer.drain()
-            if activity and queued:
+            # Source counts completed compressed frames as peer activity.
+            if activity and (queued or compress):
                 self.alive()
 
     async def send(self, message):
@@ -140,9 +167,17 @@ class DuplexConnection:
         except Exception as error:
             raise RuntimeError('api gateway: Remote stream item is not JSON serializable') from error
         await self.send_event(TextMessage(data=text), activity=True)
-        # Source deflate completion counts as activity, including its async queue.
-        if self.deflate is not None and self.deflate.enabled() and _large_text(text):
-            self.alive()
+
+    async def incoming(self, data):
+        async with self.codec_lock:
+            self.codec.receive_data(data)
+            events = self.codec.events()
+        while True:
+            async with self.codec_lock:
+                event = next(events, None)
+            if event is None:
+                return
+            yield event
 
     async def terminate(self, code, reason):
         try:
@@ -247,8 +282,7 @@ class DuplexConnection:
                 data = await self.request['reader'].read(65536)
                 if not data:
                     break
-                self.codec.receive_data(data)
-                for event in self.codec.events():
+                async for event in self.incoming(data):
                     if isinstance(event, TextMessage):
                         parts.append(event.data)
                         size += len(event.data.encode('utf-8'))

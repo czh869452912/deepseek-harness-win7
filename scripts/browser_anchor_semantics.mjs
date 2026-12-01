@@ -186,13 +186,16 @@ try{
   }
   await checkPalette('rgb(0, 128, 128)',true);
   assert.equal(await colors.locator('#minified').evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(170, 170, 255, 0.75)');
-  const scans=()=>colors.evaluate(()=>window[Symbol.for('deepseek-win7.host.color-mix')].current.facts.styleScans);
-  const initialScans=await scans();
+  const work=()=>colors.evaluate(()=>{
+    const {styleScans,paletteResolutions}=window[Symbol.for('deepseek-win7.host.color-mix')].current.facts;
+    return {styleScans,paletteResolutions};
+  });
+  const initialWork=await work();
   await colors.evaluate(async()=>{
     document.querySelector('.swatch span').firstChild.data='updated';
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
   });
-  assert.equal(await scans(),initialScans,'Palette refresh must reuse the stylesheet inventory');
+  assert.deepEqual(await work(),initialWork,'Unchanged styles and palettes must be reused across frames');
   assert.equal(await colors.evaluate(()=>window.disabledPolls),0);
   await colors.locator('#palette-sheet').evaluate(node=>{node.sheet.disabled=true;});
   await colors.waitForFunction(()=>getComputedStyle(document.querySelector('.swatch')).backgroundColor==='rgba(0, 0, 0, 0)');

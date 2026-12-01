@@ -215,10 +215,12 @@ function installColorMix() {
   let expressions = new Map(), active = new Map(), serial = 0, pending = false;
   const originals = new Map(), own = new WeakSet(), tokens = new Set();
   const loadedLinks = new WeakMap();
+  const resolvedPalettes = new Map();
   const saved = new WeakMap(), mediaListeners = new Map();
   let disposed = false, pendingFrame = 0, watchFrame = 0, stylesDirty = true, mediaDirty = true;
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
-  const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
+  const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, paletteResolutions: 0,
+    invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
   function transcribe(text) {
     let out = '', from = 0, index;
     while ((index = text.indexOf('color-mix(', from)) >= 0) {
@@ -239,6 +241,7 @@ function installColorMix() {
   }
   function styles() {
     stylesDirty = false; facts.styleScans++;
+    resolvedPalettes.clear();
     active = new Map(); tokens.clear();
     function source(original) {
       if (original.tagName !== 'LINK') return original.textContent;
@@ -333,7 +336,7 @@ function installColorMix() {
       const signature = JSON.stringify(values);
       let palette = palettes.get(signature);
       if (!palette) {
-        palette = {values: values.slice(), colors: null};
+        palette = {signature, values: values.slice(), colors: resolvedPalettes.get(signature)};
         palettes.set(signature, palette);
       }
       elementPalettes.set(element, palette);
@@ -346,6 +349,7 @@ function installColorMix() {
         continue;
       }
       if (!palette.colors) {
+        facts.paletteResolutions++;
         const variables = Object.fromEntries(tokenNames.map((token, index) => [token, palette.values[index]]));
         palette.colors = new Map();
         for (const [expression, name] of expressions) {
@@ -360,6 +364,10 @@ function installColorMix() {
             }
           }
         }
+        // Only color strings and failure markers survive the frame. Animated
+        // palettes and temporary plugins must not grow the cache indefinitely.
+        if (resolvedPalettes.size >= 64) resolvedPalettes.delete(resolvedPalettes.keys().next().value);
+        resolvedPalettes.set(palette.signature, palette.colors);
       }
       if (previous) for (const name of previous) if (!activeNames.has(name)) release(element, name);
       for (const [name, color] of palette.colors) claim(element, name, color ?? 'initial');
@@ -435,7 +443,7 @@ function installColorMix() {
     mediaListeners.clear();
     for (const clone of originals.values()) clone.remove(); originals.clear();
     for (const element of [...scopes]) clear(element);
-    expressions.clear(); active.clear(); tokens.clear();
+    expressions.clear(); active.clear(); tokens.clear(); resolvedPalettes.clear();
     facts.activeStyles = facts.expressions = 0;
   }
   schedule();

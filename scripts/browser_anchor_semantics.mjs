@@ -163,7 +163,9 @@ try{
     #local{container-type:inline-size;width:160px}
     @container (min-width:140px){#palette{--paint:#00ff00}}
     .swatch{background:color-mix(in srgb,var(--paint),#0000ff)}
-  </style><section id="local"><div id="palette" class="swatch"><span class="swatch">text</span></div></section>`);
+    #minified{--alpha:#0000ff80;background:color-mix(in srgb,var(--alpha)50%,white)}
+  </style><section id="local"><div id="palette" class="swatch"><span class="swatch">text</span></div></section>
+    <div id="minified"></div>`);
   await colors.evaluate(()=>{
     window.originalDisabledSetter=Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set;
     window.disabledPolls=0;
@@ -183,6 +185,7 @@ try{
     },{color,owned});
   }
   await checkPalette('rgb(0, 128, 128)',true);
+  assert.equal(await colors.locator('#minified').evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(170, 170, 255, 0.75)');
   const scans=()=>colors.evaluate(()=>window[Symbol.for('deepseek-win7.host.color-mix')].current.facts.styleScans);
   const initialScans=await scans();
   await colors.evaluate(async()=>{

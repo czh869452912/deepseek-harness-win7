@@ -13,10 +13,11 @@
   const targets = '[style*="--dsh-compat-position-anchor"],[style*="--dsh-menu-anchor"],' +
     '[style*="--dsh-model-anchor"][role="menu"],[style*="--dsh-model-anchor"][role="group"],[style*="--dsh-submenu-parent"]';
   let frame = 0, running = false, pending = false, last = '', generation = 0;
-  const styleAttributes = ['style', 'class', 'role', 'href', 'rel', 'media', 'type', 'disabled', 'data-anchor-polyfill'];
+  const observeOptions = {subtree: true, childList: true, characterData: true, attributeOldValue: true,
+    attributeFilter: ['style', 'class', 'role', 'href', 'rel', 'media', 'type', 'disabled', 'data-anchor-polyfill']};
   const ids = new WeakMap(); let nextId = 0;
   const identity = node => {if (!ids.has(node)) ids.set(node, ++nextId); return ids.get(node);};
-  const state = {refreshes: 0, active: false, error: null, targets: 0, observers: 0};
+  const state = {checks: 0, refreshes: 0, active: false, error: null, targets: 0, observers: 0};
   const alignment = document.createElement('style');
   alignment.setAttribute('data-dsh-anchor-alignment', '');
   alignment.textContent = `
@@ -48,6 +49,7 @@
       set(value) {this.setProperty(key, value);}});
   }
   function signature() {
+    state.checks++;
     const styles = Array.from(document.querySelectorAll('style:not([data-generated-by-polyfill]):not([data-dsh-color-mix-fallback]),link[rel~="stylesheet"]'));
     const anchors = Array.from(document.querySelectorAll('[style]')).filter(node =>
       managed.test(node.getAttribute('style')));
@@ -72,12 +74,22 @@
       state.error = String(error); console.error('Host CSS anchor compatibility failed', error);
     } finally {running = false; if (pending) schedule();}
   }
-  const observer = new MutationObserver(() => {
+  const observer = new MutationObserver(records => {
     for (const target of dshAnchorVendor.targets) dshAnchorVendor.align(target);
-    schedule();
+    // A text edit can move a target, but only style text or element changes
+    // can affect the inventory used by signature().
+    if (records.some(record => {
+      if (record.type === 'attributes') {
+        // The vendor stores its measured coordinates on the root's inline style.
+        if (record.attributeName !== 'style') return true;
+        return managed.test(record.oldValue ?? '') || managed.test(record.target.getAttribute('style') ?? '');
+      }
+      if (record.type === 'characterData') return record.target.parentElement?.tagName === 'STYLE';
+      if (record.target.tagName === 'STYLE') return true;
+      return [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === Node.ELEMENT_NODE);
+    })) schedule();
   });
-  observer.observe(document, {subtree: true, childList: true, characterData: true,
-    attributes: true, attributeFilter: styleAttributes});
+  observer.observe(document, observeOptions);
   document.addEventListener('load', event => {if (event.target instanceof HTMLLinkElement) schedule();}, true);
   window.addEventListener('pagehide', () => {
     observer.disconnect(); cancelAnimationFrame(frame); generation++; dshAnchorVendor.reset();
@@ -85,8 +97,8 @@
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) {
-      observer.observe(document, {subtree:true,childList:true,characterData:true,attributes:true,
-        attributeFilter:styleAttributes});schedule();
+      observer.observe(document, observeOptions);
+      schedule();
     }
   });
   schedule();

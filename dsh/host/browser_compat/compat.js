@@ -263,7 +263,8 @@ function installColorMix() {
       if (clone.nonce !== original.nonce) clone.nonce = original.nonce;
       if (clone.textContent !== transformed) clone.textContent = transformed;
       if (original.nextSibling !== clone) original.after(clone);
-      if (clone.sheet) clone.sheet.disabled = Boolean(original.disabled || original.sheet?.disabled);
+      const disabled = Boolean(original.disabled || original.sheet?.disabled);
+      if (clone.sheet && clone.sheet.disabled !== disabled) clone.sheet.disabled = disabled;
     }
     expressions = active;
     facts.expressions = expressions.size; facts.activeStyles = originals.size;
@@ -293,7 +294,9 @@ function installColorMix() {
     styles(); facts.refreshes++; syncMedia();
     if (!expressions.size) {for (const element of [...scopes]) clear(element); return;}
     for (const element of scopes) if (!element.isConnected) clear(element);
-    const signatures = new Map(), memo = new Map(), activeNames = new Set(expressions.values());
+    const elementPalettes = new Map(), palettes = new Map(), activeNames = new Set(expressions.values());
+    const tokenNames = [...tokens];
+    const values = new Array(tokenNames.length);
     const snapshots = [];
     facts.visited = 0;
     // Read the full palette before writing generated properties. Interleaved
@@ -301,20 +304,43 @@ function installColorMix() {
     for (const element of document.querySelectorAll('*')) {
       facts.visited++;
       if (!element.style || element.tagName === 'STYLE' || element.tagName === 'SCRIPT') continue;
-      const computed = getComputedStyle(element), values = {};
-      for (const token of tokens) values[token] = computed.getPropertyValue(token).trim();
-      snapshots.push({element, values});
+      const computed = getComputedStyle(element);
+      const parentPalette = elementPalettes.get(element.parentElement);
+      let inherited = parentPalette !== undefined;
+      for (let index = 0; index < tokenNames.length; index++) {
+        const value = computed.getPropertyValue(tokenNames[index]).trim();
+        values[index] = value;
+        if (inherited && value !== parentPalette.values[index]) inherited = false;
+      }
+      const previous = properties.get(element);
+      if (inherited) {
+        elementPalettes.set(element, parentPalette);
+        // Only previously owned properties need work when the parent now supplies the palette.
+        if (previous) snapshots.push({element, previous});
+        continue;
+      }
+      const signature = JSON.stringify(values);
+      let palette = palettes.get(signature);
+      if (!palette) {
+        palette = {values: values.slice(), colors: null};
+        palettes.set(signature, palette);
+      }
+      elementPalettes.set(element, palette);
+      snapshots.push({element, previous, palette});
     }
-    for (const {element, values} of snapshots) {
-      const signature = JSON.stringify(values), inherited = signatures.get(element.parentElement);
-      signatures.set(element, signature);
-      let colors = memo.get(signature);
-      if (!colors) {
-        colors = new Map();
+    for (const {element, previous, palette} of snapshots) {
+      if (!palette) {
+        clear(element);
+        written.set(element, element.getAttribute('style'));
+        continue;
+      }
+      if (!palette.colors) {
+        const variables = Object.fromEntries(tokenNames.map((token, index) => [token, palette.values[index]]));
+        palette.colors = new Map();
         for (const [expression, name] of expressions) {
-          try {colors.set(name, rgba(mix(expression, values)));}
+          try {palette.colors.set(name, rgba(mix(expression, variables)));}
           catch (error) {
-            colors.set(name, null);
+            palette.colors.set(name, null);
             if (error.cssInvalid) {facts.invalidScopes++; continue;}
             const key = expression + ':' + error.message;
             if (!errorKeys.has(key)) {
@@ -323,20 +349,10 @@ function installColorMix() {
             }
           }
         }
-        memo.set(signature, colors);
       }
-      const previous = properties.get(element) ?? new Set(), owned = new Set();
-      for (const name of previous) if (!activeNames.has(name)) release(element, name);
-      for (const [name, color] of colors) {
-        if (signature === inherited) {
-          if (previous.has(name)) release(element, name);
-        } else {
-          claim(element, name, color ?? 'initial');
-          owned.add(name);
-        }
-      }
-      if (owned.size) {properties.set(element, owned); scopes.add(element);}
-      else {properties.delete(element); scopes.delete(element);}
+      if (previous) for (const name of previous) if (!activeNames.has(name)) release(element, name);
+      for (const [name, color] of palette.colors) claim(element, name, color ?? 'initial');
+      properties.set(element, activeNames); scopes.add(element);
       written.set(element, element.getAttribute('style'));
     }
     facts.maxRefreshMs = Math.max(facts.maxRefreshMs, performance.now() - started);

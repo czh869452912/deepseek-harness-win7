@@ -50,8 +50,18 @@ try{
   assert.equal((await capture('stable')).state.refreshes,initial.state.refreshes,'No feedback refresh loop');
   assert.equal(await page.locator('#original').textContent(),css,'Original stylesheet retained byte-for-byte');
   assert.equal(await page.locator('.target').evaluate(node=>getComputedStyle(node).backgroundColor),'rgb(128, 0, 128)');
+  const beforeText=await capture('before-text');
+  await page.evaluate(async()=>{
+    document.querySelector('.target').firstChild.data='Run this task now';
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  });
+  await positioned();
+  assert.equal((await capture('text-update')).state.checks,beforeText.state.checks);
   await page.evaluate(()=>document.querySelector('button').style.left='400px');await positioned();await capture('anchor-moved');
-  await page.evaluate(()=>document.querySelector('#original').textContent=document.querySelector('#original').textContent.replace('width:144px','width:180px'));
+  await page.evaluate(()=>{
+    const text=document.querySelector('#original').firstChild;
+    text.data=text.data.replace('width:144px','width:180px');
+  });
   await page.waitForFunction(()=>document.querySelector('.target').getBoundingClientRect().width===180);await positioned();await capture('stylesheet-replaced');
   for(let index=0;index<12;index++){
     await page.locator('.target').evaluate(node=>node.remove());
@@ -124,6 +134,29 @@ try{
     const supports=CSS.supports.bind(CSS);CSS.supports=(...args)=>args[0]==='anchor-name: --dsh-native'||supports(...args);});
   await native.addScriptTag({content:input.script});
   assert.equal(await native.evaluate(()=>!window.__dshAnchorCompatibility&&window.previousAnchorSetter===CSSStyleDeclaration.prototype.setProperty),true);
+  const colors=await browser.newPage();
+  await colors.setContent(`<style>
+    :root{--paint:#ff0000}
+    #local{container-type:inline-size;width:160px}
+    @container (min-width:140px){#palette{--paint:#00ff00}}
+    .swatch{background:color-mix(in srgb,var(--paint),#0000ff)}
+  </style><section id="local"><div id="palette" class="swatch"><span class="swatch">text</span></div></section>`);
+  await colors.addScriptTag({content:input.script});
+  async function checkPalette(color, owned) {
+    await colors.waitForFunction(({color,owned})=>{
+      const parent=document.querySelector('#palette'),child=parent.firstElementChild;
+      const hasGenerated=node=>Array.from(node.style).some(name=>name.startsWith('--dsh-host-mix-'));
+      return hasGenerated(parent)===owned && !hasGenerated(child) &&
+        [parent,child].every(node=>getComputedStyle(node).backgroundColor===color);
+    },{color,owned});
+  }
+  await checkPalette('rgb(0, 128, 128)',true);
+  await colors.locator('#local').evaluate(node=>{node.style.width='100px';});
+  await checkPalette('rgb(128, 0, 128)',false);
+  await colors.locator('#local').evaluate(node=>{node.style.width='160px';});
+  await checkPalette('rgb(0, 128, 128)',true);
+  result.rows.push({name:'inherited-color-palette'});
+  await colors.close();
   result.passed=true;
 }catch(error){result.failure=error.stack;}
 finally{await browser.close();await fs.writeFile(path.join(out,'observations.json'),JSON.stringify(result,null,2));}

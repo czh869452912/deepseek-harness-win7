@@ -136,12 +136,21 @@ try{
   await native.addScriptTag({content:input.script});
   assert.equal(await native.evaluate(()=>!window.__dshAnchorCompatibility&&window.previousAnchorSetter===CSSStyleDeclaration.prototype.setProperty),true);
   const colors=await browser.newPage();
-  await colors.setContent(`<style>
+  await colors.setContent(`<style id="palette-sheet">
     :root{--paint:#ff0000}
     #local{container-type:inline-size;width:160px}
     @container (min-width:140px){#palette{--paint:#00ff00}}
     .swatch{background:color-mix(in srgb,var(--paint),#0000ff)}
   </style><section id="local"><div id="palette" class="swatch"><span class="swatch">text</span></div></section>`);
+  await colors.evaluate(()=>{
+    window.originalDisabledSetter=Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set;
+    window.disabledPolls=0;
+    const nextFrame=requestAnimationFrame;
+    window.requestAnimationFrame=callback=>{
+      if(callback.name==='watchDisabled')window.disabledPolls++;
+      return nextFrame(callback);
+    };
+  });
   await colors.addScriptTag({content:input.script});
   async function checkPalette(color, owned) {
     await colors.waitForFunction(({color,owned})=>{
@@ -152,10 +161,26 @@ try{
     },{color,owned});
   }
   await checkPalette('rgb(0, 128, 128)',true);
+  const scans=()=>colors.evaluate(()=>window[Symbol.for('deepseek-win7.host.color-mix')].current.facts.styleScans);
+  const initialScans=await scans();
+  await colors.evaluate(async()=>{
+    document.querySelector('.swatch span').firstChild.data='updated';
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  });
+  assert.equal(await scans(),initialScans,'Palette refresh must reuse the stylesheet inventory');
+  assert.equal(await colors.evaluate(()=>window.disabledPolls),0);
+  await colors.locator('#palette-sheet').evaluate(node=>{node.sheet.disabled=true;});
+  await colors.waitForFunction(()=>getComputedStyle(document.querySelector('.swatch')).backgroundColor==='rgba(0, 0, 0, 0)');
+  await colors.locator('#palette-sheet').evaluate(node=>{node.sheet.disabled=false;});
+  await checkPalette('rgb(0, 128, 128)',true);
   await colors.locator('#local').evaluate(node=>{node.style.width='100px';});
   await checkPalette('rgb(128, 0, 128)',false);
   await colors.locator('#local').evaluate(node=>{node.style.width='160px';});
   await checkPalette('rgb(0, 128, 128)',true);
+  assert.equal(await colors.evaluate(()=>{
+    window[Symbol.for('deepseek-win7.host.color-mix')].dispose();
+    return Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set===window.originalDisabledSetter;
+  }),true);
   result.rows.push({name:'inherited-color-palette'});
   await colors.close();
   result.passed=true;

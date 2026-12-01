@@ -207,9 +207,9 @@ function installColorMix() {
   const originals = new Map(), own = new WeakSet(), tokens = new Set();
   const loadedLinks = new WeakMap();
   const saved = new WeakMap(), mediaListeners = new Map();
-  let disposed = false, pendingFrame = 0, watchFrame = 0, mediaDirty = true;
+  let disposed = false, pendingFrame = 0, watchFrame = 0, stylesDirty = true, mediaDirty = true;
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
-  const facts = {styles: 0, activeStyles: 0, expressions: 0, refreshes: 0, invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
+  const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
   function transcribe(text) {
     let out = '', from = 0, index;
     while ((index = text.indexOf('color-mix(', from)) >= 0) {
@@ -229,13 +229,14 @@ function installColorMix() {
     return out + text.slice(from);
   }
   function styles() {
+    stylesDirty = false; facts.styleScans++;
     active = new Map(); tokens.clear();
     function source(original) {
       if (original.tagName !== 'LINK') return original.textContent;
       const row = readStylesheet(original);
       if (row && loadedLinks.get(original) !== row) {
         loadedLinks.set(original, row);
-        row.ready.then(schedule);
+        row.ready.then(invalidateStyles);
       }
       return row?.text ?? '';
     }
@@ -291,7 +292,8 @@ function installColorMix() {
     pending = false; pendingFrame = 0;
     if (disposed) return;
     const started = performance.now();
-    styles(); facts.refreshes++; syncMedia();
+    if (stylesDirty) styles();
+    facts.refreshes++; syncMedia();
     if (!expressions.size) {for (const element of [...scopes]) clear(element); return;}
     for (const element of scopes) if (!element.isConnected) clear(element);
     const elementPalettes = new Map(), palettes = new Map(), activeNames = new Set(expressions.values());
@@ -358,6 +360,7 @@ function installColorMix() {
     facts.maxRefreshMs = Math.max(facts.maxRefreshMs, performance.now() - started);
   }
   function schedule() {if (!disposed && !pending) {pending = true; pendingFrame = requestAnimationFrame(refresh);}}
+  function invalidateStyles() {stylesDirty = true; mediaDirty = true; schedule();}
   function syncMedia() {
     if (!mediaDirty) return;
     mediaDirty = false; facts.mediaScans++;
@@ -375,11 +378,28 @@ function installColorMix() {
     }
     watchFrame = requestAnimationFrame(watchDisabled);
   }
+  const sheetPrototype = StyleSheet.prototype;
+  const disabledProperty = Object.getOwnPropertyDescriptor(sheetPrototype, 'disabled');
+  function setDisabled(value) {
+    const before = disabledProperty.get.call(this);
+    disabledProperty.set.call(this, value);
+    const node = this.ownerNode;
+    if (node?.ownerDocument === document && node.isConnected && !own.has(node) &&
+        before !== disabledProperty.get.call(this)) invalidateStyles();
+  }
+  if (disabledProperty?.configurable && disabledProperty.set) {
+    Object.defineProperty(sheetPrototype, 'disabled', {...disabledProperty, set: setDisabled});
+  } else {
+    watchFrame = requestAnimationFrame(watchDisabled);
+  }
+  const stylesheetNodes = 'style,link[rel~="stylesheet"],base';
   const observer = new MutationObserver(records => {
     if (records.some(record => !own.has(record.target) && (
-        record.target.tagName === 'STYLE' || record.target.parentElement?.tagName === 'STYLE' ||
+        record.target.matches?.('style,link,base') ||
+        (record.type === 'characterData' && !own.has(record.target.parentElement) &&
+          record.target.parentElement?.tagName === 'STYLE') ||
         (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node => !own.has(node) &&
-          (node.nodeType === 1 && (node.matches('style,link[rel="stylesheet"]') || node.querySelector('style,link[rel="stylesheet"]')))))))) mediaDirty = true;
+          (node.nodeType === 1 && (node.matches(stylesheetNodes) || node.querySelector(stylesheetNodes)))))))) invalidateStyles();
     if (records.some(record => {
       if (own.has(record.target) || own.has(record.target.parentElement)) return false;
       if (record.type === 'attributes' && record.attributeName === 'style' && written.get(record.target) === record.target.getAttribute('style')) return false;
@@ -396,6 +416,9 @@ function installColorMix() {
     if (disposed) return;
     disposed = true; facts.disposed = true;
     observer.disconnect(); cancelAnimationFrame(pendingFrame); cancelAnimationFrame(watchFrame);
+    if (Object.getOwnPropertyDescriptor(sheetPrototype, 'disabled')?.set === setDisabled) {
+      Object.defineProperty(sheetPrototype, 'disabled', disabledProperty);
+    }
     for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.removeEventListener(event, schedule, true);
     window.removeEventListener('resize', schedule);
     for (const event of ['beforeprint', 'afterprint']) window.removeEventListener(event, schedule);
@@ -406,7 +429,7 @@ function installColorMix() {
     expressions.clear(); active.clear(); tokens.clear();
     facts.activeStyles = facts.expressions = 0;
   }
-  schedule(); watchFrame = requestAnimationFrame(watchDisabled);
+  schedule();
   return {active: true, facts, dispose, fallbackFor(original) {return originals.get(original);}};
 }
 const key = Symbol.for('deepseek-win7.host.color-mix');

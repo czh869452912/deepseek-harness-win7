@@ -115,6 +115,37 @@ async def test_consumer_task_cancel_disposes_buffer_and_wakes_no_later_output():
     finally:await ctx.fiber.dispose()
 
 
+@pytest.mark.asyncio
+async def test_durable_backlog_uses_spans_and_preserves_order_between_inputs():
+    ctx = Context()
+    controller = AbortController()
+    buffer = ListenerBuffer(ctx, controller.signal)
+    events = [dict(seq=seq, type='fixture') for seq in range(10000)]
+    session = NS(id='target', eventAt=events.__getitem__)
+    listener = EventListener(ctx, 'target', controller.signal, buffer)
+    listener.setCursor(1)
+    marker = buffer.createInput(lambda value: [dict(marker=value)])
+    try:
+        for event in events[:5000]:
+            ctx.emit('session/event', session, event)
+        marker.append('between')
+        for event in events[5000:]:
+            ctx.emit('session/event', session, event)
+        assert len(buffer.values) == 3
+        frames = buffer.items()
+        for event in events[2:5000]:
+            assert (await frames.__anext__())['event'] is event
+        assert await frames.__anext__() == dict(marker='between')
+        for event in events[5000:]:
+            assert (await frames.__anext__())['event'] is event
+        await frames.aclose()
+        assert not buffer.values
+    finally:
+        listener.dispose()
+        buffer.dispose()
+        await ctx.fiber.dispose()
+
+
 def test_event_item_rejects_creation_gap_and_ignores_already_covered_event():
     event=dict(seq=2,type='fixture')
     session=NS(firstLiveSeq=0,snapshotEvents=lambda *_:[event])

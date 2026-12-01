@@ -38,7 +38,7 @@ class ListenerBuffer:
             self.failure = error
             self.dispose()
 
-    def createInput(self, transform):
+    def createInput(self, transform, merge=None):
         if self.closed:
             raise RuntimeError('Cannot register a transform on a closed listener buffer')
         index = len(self.transforms)
@@ -49,6 +49,10 @@ class ListenerBuffer:
             if front:
                 self.values.appendleft((index, item))
             else:
+                if merge is not None and self.values:
+                    previous_index, previous = self.values[-1]
+                    if previous_index == index and merge(previous, item):
+                        return
                 self.values.append((index, item))
             self.wake.set()
         return SimpleNamespace(append=enqueue, prepend=lambda item: enqueue(item, True))
@@ -114,13 +118,17 @@ class EventListener:
         self.disposes, self.first_received, self.next_expected = [], None, None
         buffer = queue if queue is not None else ListenerBuffer(ctx, signal)
         self.buffer = buffer if queue is None else None
-        input = buffer.createInput(self.transform)
+        input = buffer.createInput(self.transform, self.merge_events)
         def event(session, event):
             if session.id != session_id:
                 return
             def capture():
-                self.record_first(event['seq'])
-                input.append(dict(type='event', session=session, event=event))
+                seq = event['seq']
+                self.record_first(seq)
+                if getattr(session, 'eventAt', None) is not None and session.eventAt(seq) is event:
+                    input.append(dict(type='span', session=session, start=seq, end=seq + 1))
+                else:
+                    input.append(dict(type='event', event=event))
             buffer.capture(capture)
         def created(session):
             if session.id != session_id:
@@ -145,11 +153,32 @@ class EventListener:
     def setCursor(self, cursor):
         self.next_expected = cursor + 1
 
+    @staticmethod
+    def merge_events(previous, item):
+        # Durable events already occupy a contiguous append-only Session log.
+        # Only merge adjacent notifications, keeping other frames in order.
+        if (previous['type'] == item['type'] == 'span' and
+                previous['session'] is item['session'] and previous['end'] == item['start']):
+            previous['end'] = item['end']
+            return True
+        return False
+
     def transform(self, item):
         if not self.disposes:
             return
         if self.next_expected is None:
             self.next_expected = self.first_received
+        if item['type'] == 'span':
+            start = max(self.next_expected, item['start'])
+            if start > self.next_expected:
+                raise RemoteError('gateway/internal', 'session event stream skipped seq {}'.format(self.next_expected), {})
+            for seq in range(start, item['end']):
+                if not self.disposes:
+                    return
+                event = item['session'].eventAt(seq)
+                self.next_expected = seq + 1
+                yield dict(type='event', event=event)
+            return
         result = event_item(item, self.next_expected)
         self.next_expected = result['next']
         for event in result['events']:

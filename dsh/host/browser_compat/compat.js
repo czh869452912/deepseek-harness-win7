@@ -265,9 +265,18 @@ function installColorMix() {
       }
       if (depth) return text;
       const expression = text.slice(index, end);
-      if (!active.has(expression)) active.set(expression, expressions.get(expression) ?? '--dsh-host-mix-' + serial++);
-      for (const token of expression.match(/--[a-zA-Z0-9_-]+/g) || []) tokens.add(token);
-      out += text.slice(from, index) + 'var(' + active.get(expression) + ')';
+      const dependencies = expression.match(/--[a-zA-Z0-9_-]+/g) || [];
+      let replacement;
+      if (!dependencies.length) {
+        try {replacement = rgba(mix(expression, {}));}
+        catch {}
+      }
+      if (replacement === undefined) {
+        if (!active.has(expression)) active.set(expression, expressions.get(expression) ?? '--dsh-host-mix-' + serial++);
+        for (const token of dependencies) tokens.add(token);
+        replacement = 'var(' + active.get(expression) + ')';
+      }
+      out += text.slice(from, index) + replacement;
       from = end;
     }
     return out + text.slice(from);

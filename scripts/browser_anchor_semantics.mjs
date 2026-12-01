@@ -151,6 +151,16 @@ try{
   await backing.waitForFunction(()=>!window.__dshAnchorCompatibility.active && !window.__dshAnchorCompatibility.targets);
   result.rows.push({name:'hidden-and-visible-menu-backing'});
   await backing.close();
+  const literals=await browser.newPage();
+  await literals.setContent('<style>#paint{background:color-mix(in srgb,#ff0000,#0000ff)}</style><div id="paint">literal</div>');
+  await literals.addScriptTag({content:input.script});
+  await literals.waitForFunction(()=>getComputedStyle(document.querySelector('#paint')).backgroundColor==='rgb(128, 0, 128)');
+  assert.deepEqual(await literals.evaluate(()=>{
+    const {expressions,visited}=window[Symbol.for('deepseek-win7.host.color-mix')].current.facts;
+    return {expressions,visited};
+  }),{expressions:0,visited:0});
+  result.rows.push({name:'literal-colors-are-transformed-without-scanning-elements'});
+  await literals.close();
   // Native capability detection leaves the CSSOM methods and state untouched.
   const native=await browser.newPage();await native.setContent('<div></div>');
   await native.evaluate(()=>{window.previousAnchorSetter=CSSStyleDeclaration.prototype.setProperty;

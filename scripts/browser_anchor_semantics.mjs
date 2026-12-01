@@ -46,6 +46,7 @@ try{
     result.rows.push({name,...row});return row;}
   await open();await positioned();const initial=await capture('first-open');
   assert.ok(initial.state.observers>0&&initial.state.targets===1);
+  assert.equal(initial.rootVariables,1,'Positioning must not add measured offsets to the document root');
   await page.waitForTimeout(500);await positioned();
   assert.equal((await capture('stable')).state.refreshes,initial.state.refreshes,'No feedback refresh loop');
   assert.equal(await page.locator('#original').textContent(),css,'Original stylesheet retained byte-for-byte');

@@ -22,11 +22,13 @@ function patch(before,after){assert.equal(code.split(before).length,2,`Vendor pa
 // new React portals. Never replace/remove React-owned style/link/inline nodes.
 patch('function Ve(e, t, n, r) {',`var dshCleanups=[],dshTargets=new Set(),dshWrites=new Map();
 function dshWrite(style,key,value){
+  const current=style.getPropertyValue(key),priority=style.getPropertyPriority(key);
+  if(current===(value??"")&&!priority)return;
   let prior=dshWrites.get(style);if(!prior){prior=new Map();dshWrites.set(style,prior);}
-  if(!prior.has(key))prior.set(key,[style.getPropertyValue(key),style.getPropertyPriority(key)]);
+  if(!prior.has(key))prior.set(key,[current,priority]);
   style.setProperty(key,value);
 }
-function dshRootSet(key,value){dshWrite(document.documentElement.style,key,value);}
+function dshPositionValue(target,key,value){dshWrite((target||document.documentElement).style,key,value);}
 function dshSetInline(node,key,value){dshWrite(node.style,key,'var('+value+')');}
 function dshCreateStyle(){const node=document.createElement('style');node.setAttribute('data-generated-by-polyfill','true');return node;}
 function dshAlign(target){
@@ -59,7 +61,12 @@ patch('${e.getAttribute("style")}','${dshInline(e)}');
 patch('a.setAttribute("style", `${r.uuid}: var(${s}); \u0024{(g = a.getAttribute("style")) == null ? "" : g}`)',
   'dshSetInline(a,r.uuid,s)');
 assert.equal(code.split('n.style.setProperty(').length-1,8);
-code=code.replaceAll('n.style.setProperty(','dshRootSet(');
+// Measured values belong to the positioned element or its containing wrapper.
+// Keep the document-level fallback for declarations without a concrete target.
+patch('n.style.setProperty(e.uuid, s)','dshPositionValue(a,e.uuid,s)');
+patch('n.style.setProperty(e.uuid, t)','dshPositionValue(a,e.uuid,t)');
+code=code.replaceAll('n.style.setProperty(`${e.targetUUID}', 'dshPositionValue(o,`${e.targetUUID}');
+assert.ok(!code.includes('n.style.setProperty('));
 patch('.filter((e) => e !== null);','.filter((e) => e !== null && !e.el?.disabled && !e.el?.sheet?.disabled && /(?:anchor(?:-name|-size|-scope)?\\s*[(:]|position-(?:anchor|area|try)\\s*:)/.test(e.css));');
 patch('let t = new URL(e.href, document.baseURI);\n\tif (_u(e) && t.origin === location.origin) return t;',
   'if (_u(e)) return window[Symbol.for("deepseek-win7.host.stylesheets")].url(e);');
@@ -120,7 +127,7 @@ const record={schema:1,package:manifest.name,version:manifest.version,license:ma
   source:'https://github.com/oddbird/css-anchor-positioning',
   npm:JSON.parse(await readFile(join(source,'registry.json'),'utf8')).dist,
   input:{path:'dist/css-anchor-positioning-fn.js',bytes:bytes.length,sha256:hash(bytes)},
-  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:['Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules','Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables','Read local stylesheets through the Host compatibility adapter','Expose reset for dynamic portal discovery']},
+  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:['Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules','Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables','Read local stylesheets through the Host compatibility adapter','Scope measured offsets to their positioned elements','Expose reset for dynamic portal discovery']},
   output:{path:'anchor.js',bytes:output.length,sha256:hash(output)},
   licenseSha256:hash(await readFile(join(source,'LICENSE'))),
   thirdPartyLicenses:JSON.parse(await readFile(join(source,'third-party-inputs.json'),'utf8')),

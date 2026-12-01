@@ -193,10 +193,10 @@ try{
   assert.equal(await native.evaluate(()=>!window.__dshAnchorCompatibility&&window.previousAnchorSetter===CSSStyleDeclaration.prototype.setProperty),true);
   const colors=await browser.newPage();
   await colors.setContent(`<style id="palette-sheet">
-    :root{--paint:#ff0000}
+    :root{--paint:#ff0000;--edge:#000000}
     #local{container-type:inline-size;width:160px}
     @container (min-width:140px){#palette{--paint:#00ff00}}
-    .swatch{background:color-mix(in srgb,var(--paint),#0000ff)}
+    .swatch{background:color-mix(in srgb,var(--paint),#0000ff);color:color-mix(in srgb,var(--edge),#ffffff)}
     #minified{--alpha:#0000ff80;background:color-mix(in srgb,var(--alpha)50%,white)}
     #empty:empty{--paint:#00ff00}
     #flex{display:flex;width:240px}
@@ -224,6 +224,10 @@ try{
     },{color,owned});
   }
   await checkPalette('rgb(0, 128, 128)',true);
+  assert.deepEqual(await colors.locator('#palette').evaluate(node=>({
+    color:getComputedStyle(node).color,
+    own:[...node.style].filter(name=>name.startsWith('--dsh-host-mix-')).length,
+  })),{color:'rgb(128, 128, 128)',own:1});
   assert.equal(await colors.locator('#minified').evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(170, 170, 255, 0.75)');
   const work=()=>colors.evaluate(()=>{
     const {styleScans,paletteResolutions}=window[Symbol.for('deepseek-win7.host.color-mix')].current.facts;

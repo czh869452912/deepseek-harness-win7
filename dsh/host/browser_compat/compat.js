@@ -356,7 +356,7 @@ function installColorMix() {
     }
     for (const element of scopes) if (!element.isConnected) clear(element);
     for (const element of containers.keys()) if (!element.isConnected) trackContainer(element, 'normal');
-    const elementPalettes = new Map(), palettes = new Map(), activeNames = new Set(expressions.values());
+    const elementPalettes = new Map(), palettes = new Map();
     const tokenNames = [...tokens];
     const values = new Array(tokenNames.length);
     const snapshots = [];
@@ -389,9 +389,9 @@ function installColorMix() {
         palettes.set(signature, palette);
       }
       elementPalettes.set(element, palette);
-      snapshots.push({element, previous, palette});
+      snapshots.push({element, previous, palette, parentPalette});
     }
-    for (const {element, previous, palette} of snapshots) {
+    for (const {element, previous, palette, parentPalette} of snapshots) {
       if (!palette) {
         clear(element);
         written.set(element, element.getAttribute('style'));
@@ -418,9 +418,22 @@ function installColorMix() {
         if (resolvedPalettes.size >= 64) resolvedPalettes.delete(resolvedPalettes.keys().next().value);
         resolvedPalettes.set(palette.signature, palette.colors);
       }
-      if (previous) for (const name of previous) if (!activeNames.has(name)) release(element, name);
-      for (const [name, color] of palette.colors) claim(element, name, color ?? 'initial');
-      properties.set(element, activeNames); scopes.add(element);
+      // Generated values inherit in CSS. An element only needs declarations
+      // for colors that actually differ from the parent's resolved palette.
+      let needed;
+      for (const [name, color] of palette.colors) {
+        if (parentPalette?.colors.get(name) === color) continue;
+        (needed ??= new Set()).add(name);
+        claim(element, name, color ?? 'initial');
+      }
+      if (previous) for (const name of previous) if (!needed?.has(name)) release(element, name);
+      if (needed) {
+        properties.set(element, needed);
+        scopes.add(element);
+      } else {
+        properties.delete(element);
+        scopes.delete(element);
+      }
       written.set(element, element.getAttribute('style'));
     }
     facts.maxRefreshMs = Math.max(facts.maxRefreshMs, performance.now() - started);

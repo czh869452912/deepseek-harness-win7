@@ -129,6 +129,28 @@ try{
   await checkSheet(4,'rgb(128, 0, 128)');
   result.rows.push({name:'external-restored',state:await external.evaluate(()=>({...window.__dshAnchorCompatibility}))});
   await external.close();
+  const backing=await browser.newPage();
+  await backing.setContent(`<style>
+    [data-menu-material]{anchor-name:var(--dsh-menu-anchor);position:absolute;top:60px;left:80px}
+    [data-menu-backing]{display:none}
+    html[data-platform="darwin"] [data-menu-backing]{display:block;position:fixed;
+      position-anchor:var(--dsh-menu-anchor);top:anchor(top);left:anchor(left)}
+  </style><div data-menu-material style="--dsh-menu-anchor:--menu">Visible menu</div>
+    <div data-menu-backing style="--dsh-menu-anchor:--menu">Hidden backing</div>`);
+  await backing.addScriptTag({content:input.script});
+  await backing.waitForFunction(()=>window.__dshAnchorCompatibility.refreshes>0);
+  assert.equal(await backing.evaluate(()=>window.__dshAnchorCompatibility.active),false);
+  await backing.evaluate(()=>{document.documentElement.dataset.platform='darwin';});
+  await backing.waitForFunction(()=>{
+    const material=document.querySelector('[data-menu-material]').getBoundingClientRect();
+    const background=document.querySelector('[data-menu-backing]').getBoundingClientRect();
+    return window.__dshAnchorCompatibility.targets===1 &&
+      Math.abs(material.top-background.top)<1 && Math.abs(material.left-background.left)<1;
+  });
+  await backing.evaluate(()=>{delete document.documentElement.dataset.platform;});
+  await backing.waitForFunction(()=>!window.__dshAnchorCompatibility.active && !window.__dshAnchorCompatibility.targets);
+  result.rows.push({name:'hidden-and-visible-menu-backing'});
+  await backing.close();
   // Native capability detection leaves the CSSOM methods and state untouched.
   const native=await browser.newPage();await native.setContent('<div></div>');
   await native.evaluate(()=>{window.previousAnchorSetter=CSSStyleDeclaration.prototype.setProperty;

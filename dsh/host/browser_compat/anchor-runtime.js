@@ -10,11 +10,12 @@
   const names = {'anchor-name': '--dsh-compat-anchor-name', 'position-anchor': '--dsh-compat-position-anchor'};
   const variables = [...Object.values(names), '--dsh-menu-anchor', '--dsh-model-anchor', '--dsh-submenu-parent'];
   const managed = new RegExp('(?:^|;)\\s*(?:' + variables.join('|') + ')\\s*:');
-  const targets = '[style*="--dsh-compat-position-anchor"],[style*="--dsh-menu-anchor"],' +
+  const targets = '[style*="--dsh-compat-position-anchor"],' +
     '[style*="--dsh-model-anchor"][role="menu"],[style*="--dsh-model-anchor"][role="group"],[style*="--dsh-submenu-parent"]';
-  let frame = 0, running = false, pending = false, last = '', generation = 0;
+  const menuBackings = '[data-menu-backing][style*="--dsh-menu-anchor"]';
+  let frame = 0, alignmentFrame = 0, running = false, pending = false, last = '', generation = 0;
   const observeOptions = {subtree: true, childList: true, characterData: true, attributeOldValue: true,
-    attributeFilter: ['style', 'class', 'role', 'href', 'rel', 'media', 'type', 'disabled', 'data-anchor-polyfill']};
+    attributeFilter: ['style', 'class', 'role', 'href', 'rel', 'media', 'type', 'disabled', 'data-platform', 'data-anchor-polyfill']};
   const ids = new WeakMap(); let nextId = 0;
   const identity = node => {if (!ids.has(node)) ids.set(node, ++nextId); return ids.get(node);};
   const state = {checks: 0, refreshes: 0, active: false, error: null, targets: 0, observers: 0};
@@ -32,6 +33,13 @@
   function schedule() {
     pending = true;
     if (!running && !frame) frame = requestAnimationFrame(refresh);
+  }
+  function scheduleAlignment() {
+    if (alignmentFrame || !dshAnchorVendor.targets.size) return;
+    alignmentFrame = requestAnimationFrame(() => {
+      alignmentFrame = 0;
+      for (const target of dshAnchorVendor.targets) dshAnchorVendor.align(target);
+    });
   }
   prototype.setProperty = function (key, value, importance) {
     if (Object.hasOwn(names, key)) {set.call(this, names[key], value, importance); schedule(); return;}
@@ -60,11 +68,14 @@
   }
   async function refresh() {
     frame = 0; pending = false;
-    const value = signature(); if (value === last) return;
+    const target = document.querySelector(targets) || Array.from(document.querySelectorAll(menuBackings))
+      .find(node => getComputedStyle(node).display !== 'none');
+    const value = signature() + '\n' + (target ? identity(target) : '');
+    if (value === last) return;
     last = value; running = true; const turn = ++generation;
+    cancelAnimationFrame(alignmentFrame); alignmentFrame = 0;
     try {
       dshAnchorVendor.reset();
-      const target = document.querySelector(targets);
       if (target) await dshAnchorVendor.apply({positionAreaContainingBlock: false});
       if (turn === generation) {
         state.refreshes++; state.active = !!target; state.error = null;
@@ -75,7 +86,6 @@
     } finally {running = false; if (pending) schedule();}
   }
   const observer = new MutationObserver(records => {
-    for (const target of dshAnchorVendor.targets) dshAnchorVendor.align(target);
     // A text edit can move a target, but only style text or element changes
     // can affect the inventory used by signature().
     if (records.some(record => {
@@ -88,12 +98,14 @@
       if (record.target.tagName === 'STYLE') return true;
       return [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === Node.ELEMENT_NODE);
     })) schedule();
+    scheduleAlignment();
   });
   observer.observe(document, observeOptions);
   document.addEventListener('load', event => {if (event.target instanceof HTMLLinkElement) schedule();}, true);
   window.addEventListener('pagehide', () => {
-    observer.disconnect(); cancelAnimationFrame(frame); generation++; dshAnchorVendor.reset();
-    frame = 0; last = ''; state.active = false; state.targets = 0; state.observers = 0;
+    observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(alignmentFrame);
+    generation++; dshAnchorVendor.reset();
+    frame = 0; alignmentFrame = 0; last = ''; state.active = false; state.targets = 0; state.observers = 0;
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) {

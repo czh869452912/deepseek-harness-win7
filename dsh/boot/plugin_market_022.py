@@ -91,9 +91,11 @@ class CurrentPluginMarket(TypertRemoteService):
             raise RemoteError('plugin-market/settings-unavailable', 'Index sources require the settings service and a profile entry', {})
         await await_callback_result(settings.update(self.entry_id, dict(indexes=normalized)))
 
-    async def annotator(self, url):
+    async def annotator(self, url, names):
         manager = self.owner.get('pluginManager')
-        bundles = await await_callback_result(manager.listBundles())
+        read_matching = getattr(manager, 'bundlesForNames', None)
+        bundles = (await await_callback_result(manager.listBundles()) if read_matching is None
+                   else read_matching(names))
         exemptions = manager.listVersionExemptions()['exemptions']
         runtime = get_dsh_runtime_version()
         native_compatible = self.owner.get('profilePackages') is None or url in self.compatible_indexes
@@ -118,7 +120,7 @@ class CurrentPluginMarket(TypertRemoteService):
         names = await self.searches.select(url, document, query)
         page = names[int(offset):int(offset+limit)]
         plugins = {plugin['name']: plugin for plugin in index['plugins']}
-        listing = await self.annotator(url)
+        listing = await self.annotator(url, page)
         next_offset = offset+len(page)
         return dict(url=url, title=index['title'], **({} if 'description' not in index else dict(description=index['description'])),
             metadata=index['metadata'], fetchedAt=document['fetchedAt'], entries=[listing(plugins[name]) for name in page],
@@ -127,7 +129,7 @@ class CurrentPluginMarket(TypertRemoteService):
     async def entry(self, url, name):
         index = (await self.documents.document(url))['index']
         plugin = next((plugin for plugin in index['plugins'] if plugin['name'] == name), None)
-        return None if plugin is None else (await self.annotator(url))(plugin)
+        return None if plugin is None else (await self.annotator(url, (name,)))(plugin)
 
     def detail_repository_options(self):
         return dict(timeoutMs=self.config['fetchTimeoutMs'], lifetime=self.documents.lifetime.signal,

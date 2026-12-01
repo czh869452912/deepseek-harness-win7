@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 import re
+import stat
 from urllib.parse import unquote, urljoin, urlparse
 from dsh.boot.plugin_packages import bare_package_name, _parent, _search_paths, _BUILTINS
 from dsh.boot.runtime_resolution import _read
@@ -20,13 +21,16 @@ _READS = ContextVar('plugin-resource-resolution-reads', default=None)
 
 @contextmanager
 def resolution_read_scope():
-    """Share resolver facts only during one synchronous metadata read.
+    """Share resolver facts during a metadata read or its enclosing inventory.
 
     Node's module resolver reuses its package reader. Keep the Python adapter
     from rereading the same manifests and ancestor paths for every locale,
-    while allowing the next metadata call to observe edits and routing changes.
+    while allowing the next inventory to observe edits and routing changes.
     Resource contents, existence and realpath checks are never cached here.
     """
+    if _READS.get() is not None:
+        yield
+        return
     token = _READS.set({})
     try:
         yield
@@ -172,14 +176,22 @@ def package_export(directory, manifest, request, conditions=CONDITIONS):
 
 
 def _finalize(url):
+    return _once(('resource', url), lambda: _finalize_path(url))
+
+
+def _finalize_path(url):
     if re.search(r'%2f|%5c', urlparse(url).path, re.I):
         _error('ERR_INVALID_MODULE_SPECIFIER', 'File URL must not include encoded path separators')
     filename = _parent(url)
     if filename is None:
         _error('ERR_INVALID_URL_SCHEME', 'The URL must be of scheme file')
-    if os.path.isdir(filename):
+    try:
+        mode = os.stat(filename).st_mode
+    except (OSError, ValueError):
+        _error('ERR_MODULE_NOT_FOUND', 'Cannot find module '+filename)
+    if stat.S_ISDIR(mode):
         _error('ERR_UNSUPPORTED_DIR_IMPORT', 'Directory import '+filename+' is not supported')
-    if not os.path.isfile(filename):
+    if not stat.S_ISREG(mode):
         _error('ERR_MODULE_NOT_FOUND', 'Cannot find module '+filename)
     return os.path.realpath(filename)
 

@@ -21,7 +21,7 @@ from dsh.boot.plugin_installation import PluginInstallation
 from dsh.boot.plugin_update import PluginUpdate
 from dsh.boot.plugin_registry_policy import normalize_registry, NPMMIRROR_REGISTRY
 from dsh.boot.plugin_compatibility import evaluate_plugin_compatibility, get_dsh_runtime_version
-from dsh.boot.package_meta import read_plugin_meta
+from dsh.boot.package_meta import metadata_inventory, read_plugin_meta
 from dsh.boot.plugin_packages import ResolutionRestartRequired
 from dsh.boot.profile import compose_entries, read_profile_manifest, bundle_patch_paths
 from dsh.boot.app_boot import load_overlay_patches
@@ -164,12 +164,17 @@ class CurrentPluginManager(PluginUpdate, PluginInstallation, PluginInspection, T
 
     @Remote('listPlugins')
     async def listPlugins(self):
-        rows = flatten(compose_entries([read_profile_patches('dsh', self.profile)]))
+        rows = {}
+        for row in flatten(compose_entries([read_profile_patches('dsh', self.profile)])):
+            rows.setdefault(row.get('id'), []).append(row)
         snapshot = await read_plugin_inventory(self.ctx)
+        entries = {}
+        for entry in self.ctx.loader.entries():
+            entries.setdefault(entry.id, entry)
         result = []
         for source in snapshot['entries']:
-            entry = next((row for row in self.ctx.loader.entries() if row.id == source['entryId']), None)
-            candidates = [row for row in rows if row.get('id') == _field(_field(entry, 'options'), 'id')]
+            entry = entries.get(source['entryId'])
+            candidates = rows.get(_field(_field(entry, 'options'), 'id'), ())
             row = dict(source)
             if source['moduleName'] in PROTECTED_PLUGINS or source['entryId'] == self.owner_entry_id:
                 row['readOnlyReason'] = 'management-required'
@@ -245,11 +250,11 @@ class CurrentPluginManager(PluginUpdate, PluginInstallation, PluginInspection, T
             if 'insert' not in patch and isinstance(patch.get('id'), str) and patch['id'] not in declared))
         return dict(rows=rows, overrides=overrides)
 
-    def _read_bundles(self):
-        with bundle_resolution_scope():
-            return self._read_bundle_rows()
+    def _read_bundles(self, wanted=None):
+        with bundle_resolution_scope(), metadata_inventory():
+            return self._read_bundle_rows(wanted)
 
-    def _read_bundle_rows(self):
+    def _read_bundle_rows(self, wanted=None):
         manifest = read_profile_manifest('dsh', _field(self.profile, 'dir'))
         exemptions = read_profile_version_exemptions(_field(self.profile, 'dir'))
         selected, recorded = bundle_selection(manifest), manifest.get('dependencies') or {}
@@ -262,6 +267,8 @@ class CurrentPluginManager(PluginUpdate, PluginInstallation, PluginInspection, T
         bundles = []
         runtime = get_dsh_runtime_version()
         for name in names:
+            if wanted is not None and name not in wanted:
+                continue
             installed, enabled, shipped = name in dependencies, name in selected, name in shipped_names
             optional, offered = name in OPTIONAL_BUNDLES, catalog.get(name)
             official = optional or offered is not None
@@ -347,7 +354,10 @@ class CurrentPluginManager(PluginUpdate, PluginInstallation, PluginInspection, T
 
     @Remote('listBundles')
     async def listBundles(self):
-        bundles = self._read_bundles()
+        return self.bundlesForNames()
+
+    def bundlesForNames(self, names=None):
+        bundles = self._read_bundles(None if names is None else set(names))
         for bundle in bundles:
             target = update_refusal(bundle, bundle['name'])
             if not isinstance(target, str):

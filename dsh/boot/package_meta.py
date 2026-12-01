@@ -1,5 +1,7 @@
 """Read exported plugin display resources without importing plugin code."""
 import base64
+from contextlib import contextmanager
+from contextvars import ContextVar
 import errno
 import json
 import ntpath
@@ -11,6 +13,7 @@ from dsh.boot.package_resolution import resolve_plugin_resource, resolution_read
 from dsh.boot.plugin_packages import bare_package_name
 
 _MISSING = object()
+_INVENTORY = ContextVar('plugin-metadata-inventory', default=None)
 _LANGUAGE = re.compile(r'[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z')
 MAX_ICON_BYTES = 256 * 1024
 _MEDIA = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
@@ -135,9 +138,26 @@ def _icon(specifier, package_name, parent_url, manifest_path, value, packages):
     return 'data:'+media_type+';base64,'+base64.b64encode(data).decode('ascii')
 
 
+@contextmanager
+def metadata_inventory():
+    """Reuse display metadata inside a single inventory calculation."""
+    token = _INVENTORY.set({})
+    try:
+        with resolution_read_scope():
+            yield
+    finally:
+        _INVENTORY.reset(token)
+
+
 def read_plugin_meta(specifier, parent_url, packages=None):
     with resolution_read_scope():
-        return _read_plugin_meta(specifier, parent_url, packages)
+        inventory = _INVENTORY.get()
+        if inventory is None:
+            return _read_plugin_meta(specifier, parent_url, packages)
+        key = (specifier, parent_url, id(packages))
+        if key not in inventory:
+            inventory[key] = _read_plugin_meta(specifier, parent_url, packages)
+        return inventory[key]
 
 
 def _read_plugin_meta(specifier, parent_url, packages=None):

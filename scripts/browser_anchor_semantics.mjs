@@ -4,13 +4,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {browserCompatibilityInput} from './browser_compat_input.mjs';
-const [source,out]=process.argv.slice(2),root=process.cwd();
+const [source,out,legacyExecutable,modernExecutable]=process.argv.slice(2),root=process.cwd();
 assert.ok(source&&out,'Explicit Source and fresh output directory required');
 await fs.mkdir(out,{recursive:false});
 const {chromium}=await import(pathToFileURL(path.join(source,'node_modules/.pnpm/playwright@1.61.1/node_modules/playwright/index.mjs')));
 const input=await browserCompatibilityInput(path.join(root,'dsh/host/browser_compat'));
 const result={fallback:'Browser plugin not available',inputSha256:input.sha256,errors:[],rows:[],passed:false};
-const browser=await chromium.launch({executablePath:path.join(root,'.goose/tools/chromium-1058931/chrome-win/chrome.exe'),headless:true});
+const browser=await chromium.launch({executablePath:legacyExecutable??path.join(root,'.goose/tools/chromium-1058931/chrome-win/chrome.exe'),headless:true});
 try{
   const page=await browser.newPage({viewport:{width:900,height:600}});page.setDefaultTimeout(10000);
   page.on('pageerror',error=>result.errors.push(error.message));
@@ -242,6 +242,27 @@ try{
   }),true);
   result.rows.push({name:'inherited-color-palette'});
   await colors.close();
+  if(modernExecutable){
+    const modern=await chromium.launch({executablePath:modernExecutable,headless:true});
+    try{
+      const modernPage=await modern.newPage();
+      await modernPage.setContent('<style>body{color:color-mix(in srgb,red,blue)}</style>');
+      await modernPage.evaluate(()=>{
+        window.nativeStyleSetter=CSSStyleDeclaration.prototype.setProperty;
+        window.nativeDisabledSetter=Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set;
+      });
+      await modernPage.addScriptTag({content:input.script});
+      const native=await modernPage.evaluate(()=>({
+        color:CSS.supports('color','color-mix(in srgb,red,blue)'),
+        anchor:CSS.supports('anchor-name: --dsh-native'),
+        unchanged:CSSStyleDeclaration.prototype.setProperty===window.nativeStyleSetter &&
+          Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set===window.nativeDisabledSetter &&
+          !window.__dshAnchorCompatibility && !window[Symbol.for('deepseek-win7.host.color-mix')],
+      }));
+      assert.deepEqual(native,{color:true,anchor:true,unchanged:true});
+      result.rows.push({name:'modern-native-css',version:modern.version()});
+    }finally{await modern.close();}
+  }
   result.passed=true;
 }catch(error){result.failure=error.stack;}
 finally{await browser.close();await fs.writeFile(path.join(out,'observations.json'),JSON.stringify(result,null,2));}

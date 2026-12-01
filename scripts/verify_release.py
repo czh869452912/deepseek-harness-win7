@@ -1607,6 +1607,18 @@ def run(command, name, output, accepted=(0,), env=None, timeout=600, cwd=None):
     return return_code
 
 
+def run_browser_compatibility_semantics(node, source, browser108, browser, output, environment):
+    destination = output / 'browser-compatibility-semantics'
+    run([str(node), str(ROOT / 'scripts/browser_anchor_semantics.mjs'), str(source),
+         str(destination), str(browser108), str(browser)],
+        destination.name, output, env=environment, timeout=180)
+    observations = destination / 'observations.json'
+    report = json.loads(observations.read_text(encoding='utf-8'))
+    if report.get('passed') is not True or report.get('errors'):
+        raise RuntimeError('Browser compatibility semantics did not pass')
+    return dict(status='passed', rows=len(report['rows']), observations_sha256=digest(observations))
+
+
 def prepare_node_dependencies(output, environment):
     npm = shutil.which('npm.cmd')
     if not npm:
@@ -2282,6 +2294,7 @@ def verify(args, output):
     inputs = output / 'inputs.json'
     inputs.write_text(json.dumps(before, indent=2) + '\n', encoding='utf-8')
     run([python, 'scripts/migration.py', 'check'], 'migration-records', output, env=environment)
+    run_browser_compatibility_semantics('node', ROOT / 'reference', observer108['binary'], browser, output, environment)
     run([python, 'scripts/build_portable.py', '--office-runtime', str(office_source.parent)],
         'portable-build', output, env=environment)
     regression = output / 'pytest.xml'

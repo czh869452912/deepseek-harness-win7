@@ -218,6 +218,9 @@ def verify(args, output):
         inputs = output / 'inputs.json'; inputs.write_text(json.dumps(before, indent=2), encoding='utf-8')
         report.update(input_manifest_sha256=lanes.digest(inputs), plan_sha256=lanes.digest(lanes.PLAN))
         checkpoint()
+        report['stages']['browser-compatibility-semantics'] = retained.run_browser_compatibility_semantics(
+            node, source, browser108, browser, output, environment)
+        checkpoint()
         # Mandatory Portable smoke cases must execute this candidate's bundled
         # Python, not skip because the unrelated legacy dist directory is absent.
         # Keep this exact archive for the later extracted and Desktop consumers.

@@ -18,9 +18,53 @@ const bytes=await readFile(join(source,'css-anchor-positioning-fn.js'));
 assert.equal(hash(bytes),'3d81733ca68ad97aae0395ae4e3010dcf62d99ee828f0085f5cf6e2d70154ea0');
 let code=bytes.toString('utf8');
 function patch(before,after){assert.equal(code.split(before).length,2,`Vendor patch drift: ${before.slice(0,65)}`);code=code.replace(before,after);}
+// The vendor mutates the syntax tree in several passes. Cache only pristine
+// parses and give each pass a fresh copy via the bundled css-tree clone.
+patch('function q(e, t = !1) {', `const dshParsedCss = new Map();
+let dshParsedChars = 0;
+const dshParseStats = {hits: 0, misses: 0};
+function dshParseSheet(row, reportErrors = false) {
+  const css = row.css;
+  const cacheable = !row.el?.hasAttribute("data-has-inline-styles") && css.length <= 65536;
+  if (!cacheable) return q(css, reportErrors);
+  const cached = dshParsedCss.get(css);
+  if (cached && (!reportErrors || cached.checked)) {
+    dshParseStats.hits++;
+    return We(cached.tree);
+  }
+  dshParseStats.misses++;
+  const errors = Gl.size;
+  const tree = q(css, reportErrors);
+  if (Gl.size === errors) {
+    if (cached) {
+      cached.checked = true;
+    } else {
+      while (dshParsedCss.size >= 64 || dshParsedChars + css.length > 262144) {
+        const key = dshParsedCss.keys().next().value;
+        dshParsedCss.delete(key);
+        dshParsedChars -= key.length;
+      }
+      dshParsedCss.set(css, {tree: We(tree), checked: reportErrors});
+      dshParsedChars += css.length;
+    }
+  }
+  return tree;
+}
+function dshClearParseCache() {
+  dshParsedCss.clear();
+  dshParsedChars = 0;
+}
+function q(e, t = !1) {`);
+patch('q(t.css, !0)', 'dshParseSheet(t, !0)');
+for (const row of ['t', 'i', 'n']) {
+  const original = 'q(' + row + '.css)';
+  assert.equal(code.split(original).length - 1, {t: 3, i: 1, n: 2}[row]);
+  code = code.replaceAll(original, 'dshParseSheet(' + row + ')');
+}
 // Each refresh owns and releases Floating UI observers before discovering the
 // new React portals. Never replace/remove React-owned style/link/inline nodes.
 patch('function Ve(e, t, n, r) {',`var dshCleanups=[],dshTargets=new Set(),dshWrites=new Map();
+const dshGeneratedStyles = new Set();
 function dshWrite(style,key,value){
   const current=style.getPropertyValue(key),priority=style.getPropertyPriority(key);
   if(current===(value??"")&&!priority)return;
@@ -30,7 +74,12 @@ function dshWrite(style,key,value){
 }
 function dshPositionValue(target,key,value){dshWrite((target||document.documentElement).style,key,value);}
 function dshSetInline(node,key,value){dshWrite(node.style,key,'var('+value+')');}
-function dshCreateStyle(){const node=document.createElement('style');node.setAttribute('data-generated-by-polyfill','true');return node;}
+function dshCreateStyle() {
+  const node = document.createElement('style');
+  node.setAttribute('data-generated-by-polyfill', 'true');
+  dshGeneratedStyles.add(node);
+  return node;
+}
 function dshAlign(target){
   if(!target.isConnected)return;
   const style=getComputedStyle(target);
@@ -85,7 +134,7 @@ function wf(entries, inline, roots) {
     if (!row.changed) return {...row,changed:false};
     if(row.sheet) throw Error('Constructed anchor stylesheets require a separate qualified adapter');
     let node=dshStyles.get(row.el);
-    if(!node?.isConnected){node=document.createElement('style');node.setAttribute('data-generated-by-polyfill','true');
+    if(!node?.isConnected){node=dshCreateStyle();
       const previous=window[Symbol.for('deepseek-win7.host.color-mix')]?.current?.fallbackFor(row.el)||row.el;
       previous?.after(node);dshStyles.set(row.el,node);}
     let css=row.css;
@@ -95,10 +144,13 @@ function wf(entries, inline, roots) {
     }
     for(const attribute of ['media','type','title']){
       const value=row.el?.getAttribute(attribute)??null;
-      if(value===null)node.removeAttribute(attribute);else node.setAttribute(attribute,value);
+      if (value !== node.getAttribute(attribute)) {
+        if (value === null) node.removeAttribute(attribute);
+        else node.setAttribute(attribute, value);
+      }
     }
-    if(row.el?.nonce)node.nonce=row.el.nonce;
-    node.textContent=css;
+    if (row.el?.nonce && node.nonce !== row.el.nonce) node.nonce = row.el.nonce;
+    if (node.textContent !== css) node.textContent = css;
     return {...row,changed:false};
   });
 }`+code.slice(end);
@@ -111,14 +163,16 @@ patch('export { rp as default, np as patchAndPolyfillConstructedStylesheets };',
   for(const target of dshTargets){target.removeAttribute('data-dsh-anchor-compat');
     target.removeAttribute('data-anchor-polyfill');target.removeAttribute('data-anchor-polyfill-last-successful');}
   dshTargets.clear();
-  document.querySelectorAll('[data-generated-by-polyfill]').forEach(node=>node.remove());
+  for (const node of dshGeneratedStyles) node.remove();
+  dshGeneratedStyles.clear();
   for(const [style,properties] of dshWrites)for(const [key,[value,priority]] of properties){
     if(value)style.setProperty(key,value,priority);else style.removeProperty(key);
   }
   dshWrites.clear();
 }
 function dshObservers(){return dshCleanups.length;}
-export {rp as apply,dshReset as reset,dshTargets as targets,dshAlign as align,dshObservers as observers};`);
+export {rp as apply,dshReset as reset,dshTargets as targets,dshAlign as align,dshObservers as observers,
+  dshParseStats as parseStats,dshClearParseCache as clearParseCache};`);
 const result=await builder.build({stdin:{contents:code,sourcefile:'css-anchor-positioning-fn.js'},write:false,
   bundle:true,platform:'browser',format:'iife',globalName:'dshAnchorVendor',target:'chrome108',minify:true,legalComments:'inline',
   banner:{js:'/* @oddbird/css-anchor-positioning 0.10.2 (BSD-3-Clause), bundled Floating UI (MIT), css-tree (MIT), nanoid (MIT). See anchor.LICENSE.txt and anchor-input.json. */'}});
@@ -127,7 +181,7 @@ const record={schema:1,package:manifest.name,version:manifest.version,license:ma
   source:'https://github.com/oddbird/css-anchor-positioning',
   npm:JSON.parse(await readFile(join(source,'registry.json'),'utf8')).dist,
   input:{path:'dist/css-anchor-positioning-fn.js',bytes:bytes.length,sha256:hash(bytes)},
-  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:['Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules','Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables','Read local stylesheets through the Host compatibility adapter','Scope measured offsets to their positioned elements','Expose reset for dynamic portal discovery']},
+  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:['Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules','Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables','Read local stylesheets through the Host compatibility adapter','Scope measured offsets to their positioned elements','Reuse pristine stylesheet parses','Expose reset for dynamic portal discovery']},
   output:{path:'anchor.js',bytes:output.length,sha256:hash(output)},
   licenseSha256:hash(await readFile(join(source,'LICENSE'))),
   thirdPartyLicenses:JSON.parse(await readFile(join(source,'third-party-inputs.json'),'utf8')),

@@ -63,18 +63,42 @@ try{
     const text=document.querySelector('#original').firstChild;
     text.data=text.data.replace('width:144px','width:180px');
   });
-  await page.waitForFunction(()=>document.querySelector('.target').getBoundingClientRect().width===180);await positioned();await capture('stylesheet-replaced');
+  await page.waitForFunction(()=>document.querySelector('.target').getBoundingClientRect().width===180);await positioned();
+  const edited=await capture('stylesheet-replaced');
+  assert.ok(edited.state.parseMisses>beforeText.state.parseMisses,'Changed CSS has to be parsed');
   for(let index=0;index<12;index++){
     await page.locator('.target').evaluate(node=>node.remove());
     await page.waitForFunction(()=>window.__dshAnchorCompatibility.observers===0&&!window.__dshAnchorCompatibility.active);
     await open();await positioned();
     const row=await capture('reopen-'+index);assert.equal(row.state.observers,initial.state.observers);
+    if(index===0)assert.ok(row.state.parseHits>edited.state.parseHits,'Reopened menu reuses stylesheet parses');
     assert.equal(row.generated,initial.generated);assert.equal(row.rootVariables,initial.rootVariables);
   }
   await page.screenshot({path:path.join(out,'anchor-and-color-mix.png')});
   await page.locator('.target').evaluate(node=>node.remove());
   await page.waitForFunction(()=>window.__dshAnchorCompatibility.observers===0&&!window.__dshAnchorCompatibility.active);
   const removed=await capture('removed');assert.equal(removed.generated,0);assert.equal(removed.rootVariables,1);
+  await page.evaluate(async()=>{
+    document.body.append(document.createElement('section'));
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  });
+  const idle=await capture('idle-dom-change');
+  assert.equal(idle.state.checks,removed.state.checks);
+  assert.ok(idle.state.idleChecksSkipped>removed.state.idleChecksSkipped);
+  // Observe the most recent plugin/style state as soon as a new menu mounts.
+  await page.evaluate(()=>{
+    const override=document.createElement('style');
+    override.id='idle-override';
+    override.textContent='.target{width:200px}';
+    document.head.append(override);
+  });
+  await open();await positioned();
+  await page.waitForFunction(()=>document.querySelector('.target').getBoundingClientRect().width===200);
+  await page.evaluate(()=>{
+    document.querySelector('.target').remove();
+    document.querySelector('#idle-override').remove();
+  });
+  await page.waitForFunction(()=>!window.__dshAnchorCompatibility.active && !window.__dshAnchorCompatibility.observers);
   assert.equal(await page.evaluate(()=>document.documentElement.style.getPropertyValue('--anchor-user')),'preserved');
   assert.equal(await page.evaluate(()=>document.documentElement.style.getPropertyPriority('--anchor-user')),'important');
   await page.evaluate(()=>document.querySelector('button').style.removeProperty('anchor-name'));

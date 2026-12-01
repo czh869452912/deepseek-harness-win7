@@ -10,15 +10,19 @@
   const names = {'anchor-name': '--dsh-compat-anchor-name', 'position-anchor': '--dsh-compat-position-anchor'};
   const variables = [...Object.values(names), '--dsh-menu-anchor', '--dsh-model-anchor', '--dsh-submenu-parent'];
   const managed = new RegExp('(?:^|;)\\s*(?:' + variables.join('|') + ')\\s*:');
+  const managedStyles = variables.map(key => '[style*="' + key + '"]').join(',');
   const targets = '[style*="--dsh-compat-position-anchor"],' +
     '[style*="--dsh-model-anchor"][role="menu"],[style*="--dsh-model-anchor"][role="group"],[style*="--dsh-submenu-parent"]';
   const menuBackings = '[data-menu-backing][style*="--dsh-menu-anchor"]';
-  let frame = 0, alignmentFrame = 0, running = false, pending = false, last = '', generation = 0;
+  let frame = 0, alignmentFrame = 0, running = false, pending = false, last, generation = 0;
   const observeOptions = {subtree: true, childList: true, characterData: true, attributeOldValue: true,
-    attributeFilter: ['style', 'class', 'role', 'href', 'rel', 'media', 'type', 'disabled', 'data-platform', 'data-anchor-polyfill']};
-  const ids = new WeakMap(); let nextId = 0;
+    attributeFilter: ['style', 'class', 'role', 'href', 'rel', 'media', 'type', 'title', 'nonce', 'disabled', 'data-platform', 'data-anchor-polyfill']};
+  const ids = new WeakMap(), sheetVersions = new WeakMap();
+  let nextId = 0, nextSheetVersion = 0;
   const identity = node => {if (!ids.has(node)) ids.set(node, ++nextId); return ids.get(node);};
-  const state = {checks: 0, refreshes: 0, active: false, error: null, targets: 0, observers: 0};
+  const state = {checks: 0, idleChecksSkipped: 0, refreshes: 0, active: false, error: null, targets: 0, observers: 0,
+    get parseHits() {return dshAnchorVendor.parseStats.hits;},
+    get parseMisses() {return dshAnchorVendor.parseStats.misses;}};
   const alignment = document.createElement('style');
   alignment.setAttribute('data-dsh-anchor-alignment', '');
   alignment.textContent = `
@@ -56,21 +60,38 @@
       get() {return get.call(this, names[key]);},
       set(value) {this.setProperty(key, value);}});
   }
+  function sheetVersion(node) {
+    const source = node.href || node.textContent;
+    const disabled = Boolean(node.disabled || node.sheet?.disabled);
+    const previous = sheetVersions.get(node);
+    if (previous && previous.source === source && previous.media === node.media &&
+        previous.type === node.type && previous.disabled === disabled &&
+        previous.title === node.title && previous.nonce === node.nonce) return previous.version;
+    const version = ++nextSheetVersion;
+    sheetVersions.set(node, {source, disabled, media: node.media, type: node.type,
+      title: node.title, nonce: node.nonce, version});
+    return version;
+  }
   function signature() {
     state.checks++;
     const styles = Array.from(document.querySelectorAll('style:not([data-generated-by-polyfill]):not([data-dsh-color-mix-fallback]),link[rel~="stylesheet"]'));
-    const anchors = Array.from(document.querySelectorAll('[style]')).filter(node =>
+    const anchors = Array.from(document.querySelectorAll(managedStyles)).filter(node =>
       managed.test(node.getAttribute('style')));
-    return JSON.stringify(styles.map(node => [identity(node), node.href || node.textContent, node.media,
-      node.type, Boolean(node.disabled || node.sheet?.disabled)])) + '\n' +
-      anchors.map(node => [identity(node), node.className, node.getAttribute('role'),
-        ...variables.map(key => get.call(node.style, key))].join(':')).join('|');
+    return styles.map(sheetVersion).join(',') + '\n' +
+      JSON.stringify(anchors.map(node => [identity(node), node.className, node.getAttribute('role'),
+        ...variables.map(key => get.call(node.style, key))]));
   }
   async function refresh() {
     frame = 0; pending = false;
     const target = document.querySelector(targets) || Array.from(document.querySelectorAll(menuBackings))
       .find(node => getComputedStyle(node).display !== 'none');
-    const value = signature() + '\n' + (target ? identity(target) : '');
+    // The next portal always resolves against the live styles. While the
+    // previous result is inactive there is no generated positioning to update.
+    if (!target && last === '') {
+      state.idleChecksSkipped++;
+      return;
+    }
+    const value = target ? signature() + '\n' + identity(target) : '';
     if (value === last) return;
     last = value; running = true; const turn = ++generation;
     cancelAnimationFrame(alignmentFrame); alignmentFrame = 0;
@@ -90,7 +111,7 @@
     // can affect the inventory used by signature().
     if (records.some(record => {
       if (record.type === 'attributes') {
-        // The vendor stores its measured coordinates on the root's inline style.
+        // Vendor positioning writes do not change anchor bindings.
         if (record.attributeName !== 'style') return true;
         return managed.test(record.oldValue ?? '') || managed.test(record.target.getAttribute('style') ?? '');
       }
@@ -104,8 +125,8 @@
   document.addEventListener('load', event => {if (event.target instanceof HTMLLinkElement) schedule();}, true);
   window.addEventListener('pagehide', () => {
     observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(alignmentFrame);
-    generation++; dshAnchorVendor.reset();
-    frame = 0; alignmentFrame = 0; last = ''; state.active = false; state.targets = 0; state.observers = 0;
+    generation++; dshAnchorVendor.reset(); dshAnchorVendor.clearParseCache();
+    frame = 0; alignmentFrame = 0; last = undefined; state.active = false; state.targets = 0; state.observers = 0;
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) {

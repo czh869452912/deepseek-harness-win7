@@ -175,6 +175,79 @@ try{
   await backing.waitForFunction(()=>!window.__dshAnchorCompatibility.active && !window.__dshAnchorCompatibility.targets);
   result.rows.push({name:'hidden-and-visible-menu-backing'});
   await backing.close();
+  const sidebar = await browser.newPage({viewport:{width:800,height:600}});
+  await sidebar.setContent('<style>#more{position:fixed;top:50px;left:20px;width:40px;height:30px}' +
+    '.BB20QW_moreMenu{position:fixed;box-sizing:border-box;width:288px;height:76px}' +
+    '.other{position:fixed;top:anchor(bottom);left:anchor(left)}</style>' +
+    '<button id="more" class="BB20QW_moreAnchor">More</button>');
+  await sidebar.addScriptTag({content:input.script});
+  await sidebar.evaluate(()=>{
+    document.querySelector('#more').style.anchorName='--sidebar-test';
+    const menu=document.createElement('div');
+    menu.className='BB20QW_moreMenu';
+    menu.setAttribute('role','menu');
+    menu.dataset.menuMaterial='translucent';
+    menu.dataset.anchorSide='bottom';
+    menu.dataset.anchorAlign='start';
+    menu.style.positionAnchor='--sidebar-test';
+    document.body.append(menu);
+  });
+  async function checkSidebar(x,y) {
+    await sidebar.waitForFunction(([x,y])=>{
+      const {left,top}=document.querySelector('.BB20QW_moreMenu').getBoundingClientRect();
+      const state=window.__dshAnchorCompatibility;
+      return state.localTarget && state.targets===0 && state.checks===0 &&
+        Math.abs(left-x)<1 && Math.abs(top-y)<1;
+    },[x,y]);
+  }
+  await checkSidebar(20,84);
+  await sidebar.evaluate(()=>{
+    const anchor=document.querySelector('#more');
+    const scroller=document.createElement('div');
+    scroller.style.cssText='position:fixed;inset:0 auto auto 0;width:100px;height:100px;overflow:auto';
+    const content=document.createElement('div');
+    content.style.cssText='position:relative;height:180px';
+    document.body.append(scroller);
+    scroller.append(content);
+    content.append(anchor);
+    anchor.style.position='absolute';
+    scroller.scrollTop=25;
+  });
+  await checkSidebar(20,59);
+  await sidebar.evaluate(()=>{
+    const anchor=document.querySelector('#more');
+    const scroller=anchor.parentElement.parentElement;
+    document.body.append(anchor);
+    anchor.style.position='fixed';
+    scroller.remove();
+  });
+  await sidebar.locator('#more').evaluate(node=>{node.style.left='740px';node.style.top='545px';});
+  await checkSidebar(500,465);
+  await sidebar.setViewportSize({width:700,height:600});
+  await checkSidebar(400,465);
+  await sidebar.locator('.BB20QW_moreMenu').evaluate(node=>{node.style.height='120px';});
+  await checkSidebar(400,421);
+  await sidebar.evaluate(()=>{
+    const other=document.createElement('div');
+    other.className='other';
+    other.style.positionAnchor='--sidebar-test';
+    document.body.append(other);
+  });
+  await sidebar.waitForFunction(()=>{
+    const state=window.__dshAnchorCompatibility;
+    return !state.localTarget && state.targets>0 &&
+      !document.querySelector('.BB20QW_moreMenu').hasAttribute('data-dsh-sidebar-menu-position');
+  });
+  await sidebar.evaluate(()=>{
+    document.querySelector('.BB20QW_moreMenu').remove();
+    document.querySelector('.other').remove();
+  });
+  await sidebar.waitForFunction(()=>{
+    const state=window.__dshAnchorCompatibility;
+    return !state.localTarget && !state.active && !state.observers;
+  });
+  result.rows.push({name:'sidebar-local-menu-position-and-vendor-fallback'});
+  await sidebar.close();
   const literals=await browser.newPage();
   await literals.setContent('<style>#paint{background:color-mix(in srgb,#ff0000,#0000ff)}</style><div id="paint">literal</div>');
   await literals.addScriptTag({content:input.script});

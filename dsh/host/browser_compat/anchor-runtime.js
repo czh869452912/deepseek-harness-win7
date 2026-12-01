@@ -14,12 +14,12 @@
   const targets = '[style*="--dsh-compat-position-anchor"],' +
     '[style*="--dsh-model-anchor"][role="menu"],[style*="--dsh-model-anchor"][role="group"],[style*="--dsh-submenu-parent"]';
   const menuBackings = '[data-menu-backing][style*="--dsh-menu-anchor"]';
-  // CSS module identities for the pinned SidebarRoot, independent of locale.
-  const sidebarMenu = '.BB20QW_moreMenu[data-menu-material][role="menu"][data-anchor-side="bottom"][data-anchor-align="start"]:not([data-context-menu],[data-match-anchor-width],[data-menu-phase])';
-  const sidebarAnchor = '.BB20QW_moreAnchor[style*="--dsh-compat-anchor-name"]';
-  const localMarker = 'data-dsh-sidebar-menu-position';
-  const localOffsets = ['--dsh-sidebar-menu-left', '--dsh-sidebar-menu-top'];
-  let localMenu = null, localAnchor = null;
+  // The pinned Menu primitive and the already qualified SidebarRoot portal.
+  const localMenuSurface = ':is(._portal_70kcw_43,.BB20QW_moreMenu)[data-menu-material][role="menu"]' +
+    ':not([data-context-menu],[data-match-anchor-width],[data-menu-phase])';
+  const localMarker = 'data-dsh-menu-position';
+  const localOffsets = ['--dsh-local-menu-left', '--dsh-local-menu-top'];
+  const localMenus = new Map();
   const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
   let frame = 0, alignmentFrame = 0, running = false, pending = false, last, generation = 0;
   const observeOptions = {subtree: true, childList: true, characterData: true, attributeOldValue: true,
@@ -30,7 +30,7 @@
   let nextId = 0, nextSheetVersion = 0;
   const identity = node => {if (!ids.has(node)) ids.set(node, ++nextId); return ids.get(node);};
   const state = {checks: 0, idleChecksSkipped: 0, refreshes: 0, active: false, error: null, targets: 0, observers: 0,
-    get localTarget() {return Boolean(localMenu);},
+    get localTarget() {return localMenus.size > 0;},
     get parseHits() {return dshAnchorVendor.parseStats.hits;},
     get parseMisses() {return dshAnchorVendor.parseStats.misses;}};
   const alignment = document.createElement('style');
@@ -42,8 +42,8 @@
     [data-dsh-anchor-compat~="end-y"]{margin-top:auto!important;margin-bottom:0!important}
     [data-dsh-anchor-compat~="start-y"]{margin-top:0!important;margin-bottom:0!important}
     [data-dsh-anchor-compat~="center-y"]{margin-top:auto!important;margin-bottom:auto!important}`;
-  alignment.textContent += '\n.BB20QW_moreMenu[' + localMarker +
-    ']{left:var(--dsh-sidebar-menu-left);top:var(--dsh-sidebar-menu-top);right:auto;bottom:auto}';
+  alignment.textContent += '\n' + localMenuSurface + '[' + localMarker +
+    ']{left:var(--dsh-local-menu-left);top:var(--dsh-local-menu-top);right:auto;bottom:auto}';
   (document.head || document.documentElement).append(alignment);
   Object.defineProperty(window, '__dshAnchorCompatibility', {value: state});
   function schedule() {
@@ -94,74 +94,104 @@
         ...variables.map(key => get.call(node.style, key))]));
   }
   function onViewportChange() {
-    if (localMenu) schedule();
+    if (localMenus.size) schedule();
   }
   window.addEventListener('resize', onViewportChange);
   window.addEventListener('scroll', onViewportChange, true);
   window.visualViewport?.addEventListener('resize', onViewportChange);
 
-  function clearLocalMenu() {
-    if (!localMenu) return;
-    resizeObserver?.disconnect();
-    localMenu.removeAttribute(localMarker);
-    for (const key of localOffsets) remove.call(localMenu.style, key);
-    localMenu = null;
-    localAnchor = null;
+  function clearLocalMenu(menu) {
+    menu.removeAttribute(localMarker);
+    for (const key of localOffsets) remove.call(menu.style, key);
+    localMenus.delete(menu);
   }
 
-  function positionSidebarMenu(menu) {
-    if (!menu || menu.parentElement !== document.body ||
-        document.documentElement.dataset.platform === 'darwin') return false;
-    const name = get.call(menu.style, names['position-anchor']).trim();
-    const anchor = Array.from(document.querySelectorAll(sidebarAnchor)).find(element =>
-      name && get.call(element.style, names['anchor-name']).trim() === name);
-    if (!anchor || !anchor.getClientRects().length) return false;
-    const style = getComputedStyle(menu);
-    const inset = get.call(style, '--dsh-frame-overlay-top').trim();
-    if (style.position !== 'fixed' || style.direction !== 'ltr' ||
-        (inset !== '' && !/^\d+(?:\.\d+)?px$/.test(inset))) return false;
-
-    const rect = anchor.getBoundingClientRect();
-    const {width, height} = menu.getBoundingClientRect();
-    const {clientWidth, clientHeight} = document.documentElement;
+  function localPlacement(rect, width, height, viewport, inset, side, align) {
     const margin = 12, gap = 4;
-    const minimumTop = Math.max(margin, parseFloat(inset) || 0);
-    const left = Math.max(margin, rect.left);
-    const rightAligned = clientWidth - margin - width;
-    const below = Math.max(minimumTop, rect.bottom + gap);
-    const above = rect.top - gap - height;
-    // The bottom/start CSS tries below, above and window-top placement.
-    // For each row it tries start alignment before end alignment.
-    const x = left <= rightAligned ? left : Math.max(margin, rightAligned);
-    const y = below + height <= clientHeight - margin ? below :
-      above >= minimumTop && above + height <= clientHeight - margin ? above : minimumTop;
-    if (menu !== localMenu || anchor !== localAnchor) {
-      clearLocalMenu();
-      localMenu = menu;
-      localAnchor = anchor;
-      resizeObserver?.observe(menu);
-      resizeObserver?.observe(anchor);
+    const top = Math.max(margin, inset);
+    const right = viewport.width - margin;
+    const bottom = viewport.height - margin;
+    const rightAligned = Math.max(margin, right - width);
+    const below = Math.max(top, rect.bottom + gap);
+    const above = Math.min(bottom, rect.top - gap) - height;
+    const fits = (x, y) => x >= margin && x + width <= right && y >= top && y + height <= bottom;
+    // Candidate order mirrors the pinned Menu.module.css position-try lists.
+    if (side === 'right') {
+      const rightOfAnchor = Math.max(margin, rect.right + gap);
+      const leftOfAnchor = rect.left - gap - width;
+      const alignTop = Math.max(top, rect.top);
+      return [[rightOfAnchor, alignTop], [leftOfAnchor, alignTop], [rightAligned, below],
+        [rightOfAnchor, top], [rightAligned, top]].find(([x, y]) => fits(x, y)) ?? [rightAligned, top];
     }
-    for (const [index, offset] of [x, y].entries()) {
-      const key = localOffsets[index], value = offset + 'px';
-      if (get.call(menu.style, key) !== value) set.call(menu.style, key, value);
+    const start = Math.max(margin, rect.left);
+    const end = Math.min(right, rect.right) - width;
+    const preferred = align === 'end' ? end : start;
+    const wide = align === 'end' ? margin : rightAligned;
+    return (side === 'top' ? [above, below, top] : [below, above, top])
+      .flatMap(y => [[preferred, y], [wide, y]])
+      .find(([x, y]) => fits(x, y)) ?? [wide, top];
+  }
+
+  function positionLocalMenus(menus) {
+    const root = document.documentElement;
+    if (root.dataset.platform === 'darwin') return false;
+    const viewport = {width: root.clientWidth, height: root.clientHeight};
+    const anchors = new Map();
+    for (const anchor of document.querySelectorAll('[style*="--dsh-compat-anchor-name"]')) {
+      const name = get.call(anchor.style, names['anchor-name']).trim();
+      if (name) anchors.set(name, anchors.has(name) ? null : anchor);
     }
-    if (!menu.hasAttribute(localMarker)) menu.setAttribute(localMarker, '');
+    const placements = new Map();
+    for (const menu of menus) {
+      if (menu.parentElement !== document.body || !menu.matches(localMenuSurface)) return false;
+      const anchor = anchors.get(get.call(menu.style, names['position-anchor']).trim());
+      const {anchorSide: side, anchorAlign: align} = menu.dataset;
+      if (!anchor || !anchor.getClientRects().length ||
+          !['top', 'bottom', 'right'].includes(side) || !['start', 'end'].includes(align)) return false;
+      const style = getComputedStyle(menu);
+      const inset = get.call(style, '--dsh-frame-overlay-top').trim();
+      if (style.position !== 'fixed' || style.direction !== 'ltr' ||
+          (inset !== '' && !/^-?\d+(?:\.\d+)?px$/.test(inset))) return false;
+      const {width, height} = menu.getBoundingClientRect();
+      placements.set(menu, {anchor, offsets: localPlacement(anchor.getBoundingClientRect(),
+        width, height, viewport, parseFloat(inset) || 0, side, align)});
+    }
+    // Read every rectangle before writing coordinates so siblings share layout.
+    const bindingsChanged = placements.size !== localMenus.size ||
+      [...placements].some(([menu, placement]) => localMenus.get(menu) !== placement.anchor);
+    if (bindingsChanged) resizeObserver?.disconnect();
+    for (const menu of localMenus.keys()) {
+      if (!placements.has(menu)) clearLocalMenu(menu);
+    }
+    for (const [menu, {anchor, offsets}] of placements) {
+      if (bindingsChanged) {
+        localMenus.set(menu, anchor);
+        resizeObserver?.observe(menu);
+        resizeObserver?.observe(anchor);
+      }
+      for (const [index, offset] of offsets.entries()) {
+        const key = localOffsets[index], value = offset + 'px';
+        if (get.call(menu.style, key) !== value) set.call(menu.style, key, value);
+      }
+      if (!menu.hasAttribute(localMarker)) menu.setAttribute(localMarker, '');
+    }
     return true;
   }
 
   async function refresh() {
     frame = 0; pending = false;
     const positioned = document.querySelectorAll(targets);
-    const candidate = positioned.length === 1 && positioned[0].matches(sidebarMenu) ? positioned[0] : null;
-    const backing = (!positioned.length || candidate) && Array.from(document.querySelectorAll(menuBackings))
+    const candidates = positioned.length > 0 && Array.from(positioned).every(menu => menu.matches(localMenuSurface));
+    const backing = (!positioned.length || candidates) && Array.from(document.querySelectorAll(menuBackings))
       .find(node => getComputedStyle(node).display !== 'none');
-    // The vendor handles other anchors and overlapping targets as a group.
-    if (!last && !backing && positionSidebarMenu(candidate)) {
+    if (!last && !backing && candidates && positionLocalMenus(positioned)) {
       last = '';
       return;
     }
-    clearLocalMenu();
+    if (localMenus.size) {
+      resizeObserver?.disconnect();
+      for (const menu of localMenus.keys()) clearLocalMenu(menu);
+    }
     const target = positioned[0] || backing;
     // The next portal always resolves against the live styles. While the
     // previous result is inactive there is no generated positioning to update.
@@ -203,7 +233,8 @@
   document.addEventListener('load', event => {if (event.target instanceof HTMLLinkElement) schedule();}, true);
   window.addEventListener('pagehide', () => {
     observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(alignmentFrame);
-    clearLocalMenu();
+    resizeObserver?.disconnect();
+    for (const menu of localMenus.keys()) clearLocalMenu(menu);
     generation++; dshAnchorVendor.reset(); dshAnchorVendor.clearParseCache();
     frame = 0; alignmentFrame = 0; last = undefined; state.active = false; state.targets = 0; state.observers = 0;
   });

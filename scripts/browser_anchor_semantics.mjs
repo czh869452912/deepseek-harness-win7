@@ -177,7 +177,7 @@ try{
   await backing.close();
   const sidebar = await browser.newPage({viewport:{width:800,height:600}});
   await sidebar.setContent('<style>#more{position:fixed;top:50px;left:20px;width:40px;height:30px}' +
-    '.BB20QW_moreMenu{position:fixed;box-sizing:border-box;width:288px;height:76px}' +
+    '.BB20QW_moreMenu,._portal_70kcw_43{position:fixed;box-sizing:border-box;width:288px;height:76px}' +
     '.other{position:fixed;top:anchor(bottom);left:anchor(left)}</style>' +
     '<button id="more" class="BB20QW_moreAnchor">More</button>');
   await sidebar.addScriptTag({content:input.script});
@@ -228,6 +228,31 @@ try{
   await sidebar.locator('.BB20QW_moreMenu').evaluate(node=>{node.style.height='120px';});
   await checkSidebar(400,421);
   await sidebar.evaluate(()=>{
+    const anchor=document.createElement('button'), menu=document.createElement('div');
+    anchor.style.cssText='position:fixed;left:330px;top:160px;width:60px;height:24px';
+    anchor.style.anchorName='--second-menu';
+    menu.className='_portal_70kcw_43';
+    menu.setAttribute('role','menu');
+    menu.dataset.menuMaterial='translucent';
+    menu.dataset.anchorSide='top';
+    menu.dataset.anchorAlign='end';
+    menu.style.positionAnchor='--second-menu';
+    document.body.append(anchor,menu);
+  });
+  await sidebar.waitForFunction(()=>{
+    const menu=document.querySelector('._portal_70kcw_43'), rect=menu.getBoundingClientRect();
+    return menu.hasAttribute('data-dsh-menu-position') && Math.abs(rect.left-102)<1 &&
+      Math.abs(rect.top-80)<1 && window.__dshAnchorCompatibility.checks===0;
+  });
+  await checkSidebar(400,421);
+  await sidebar.locator('._portal_70kcw_43').evaluate(node=>{node.dataset.anchorSide='right';});
+  await sidebar.waitForFunction(()=>{
+    const rect=document.querySelector('._portal_70kcw_43').getBoundingClientRect();
+    return Math.abs(rect.left-394)<1 && Math.abs(rect.top-160)<1;
+  });
+  await sidebar.locator('._portal_70kcw_43').evaluate(node=>node.remove());
+  await checkSidebar(400,421);
+  await sidebar.evaluate(()=>{
     const other=document.createElement('div');
     other.className='other';
     other.style.positionAnchor='--sidebar-test';
@@ -236,7 +261,7 @@ try{
   await sidebar.waitForFunction(()=>{
     const state=window.__dshAnchorCompatibility;
     return !state.localTarget && state.targets>0 &&
-      !document.querySelector('.BB20QW_moreMenu').hasAttribute('data-dsh-sidebar-menu-position');
+      !document.querySelector('.BB20QW_moreMenu').hasAttribute('data-dsh-menu-position');
   });
   await sidebar.evaluate(()=>{
     document.querySelector('.BB20QW_moreMenu').remove();

@@ -14,18 +14,23 @@
   const targets = '[style*="--dsh-compat-position-anchor"],' +
     '[style*="--dsh-model-anchor"][role="menu"],[style*="--dsh-model-anchor"][role="group"],[style*="--dsh-submenu-parent"]';
   const menuBackings = '[data-menu-backing][style*="--dsh-menu-anchor"]';
-  // The pinned Menu primitive and the already qualified SidebarRoot portal.
-  const localMenuSurface = ':is(._portal_70kcw_43,.BB20QW_moreMenu)[data-menu-material][role="menu"]' +
-    ':not([data-context-menu],[data-match-anchor-width],[data-menu-phase])';
+  // CSS module identities for the pinned client. Upgrade them alongside its
+  // positioning contracts. Context menus keep their geometry while dismissing.
+  const ordinaryMenu = ':is(._portal_70kcw_43,.BB20QW_moreMenu)[data-menu-material]';
+  const childMenu = '._submenu_70kcw_8[data-menu-material]';
+  const modelMenu = '.yP-jnq_menu:is([role="group"],[role="menu"])';
+  const statPanel = '.Eur0Cq_panel[role="dialog"]';
+  const localMenuSurface = ':is(' + [ordinaryMenu, childMenu, modelMenu, statPanel].join(',') + ')';
   const localMarker = 'data-dsh-menu-position';
   const localOffsets = ['--dsh-local-menu-left', '--dsh-local-menu-top'];
+  const localAnchorWidth = '--dsh-local-menu-anchor-width';
   const localMenus = new Map();
   const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
   let frame = 0, alignmentFrame = 0, running = false, pending = false, last, generation = 0;
   const observeOptions = {subtree: true, childList: true, characterData: true, attributeOldValue: true,
     attributeFilter: ['style', 'class', 'role', 'href', 'rel', 'media', 'type', 'title', 'nonce', 'disabled',
       'data-platform', 'data-anchor-polyfill', 'data-anchor-side', 'data-anchor-align', 'data-menu-phase',
-      'data-context-menu', 'data-match-anchor-width', 'dir', 'hidden']};
+      'data-context-menu', 'data-match-anchor-width', 'data-submenu-layout', 'dir', 'hidden']};
   const ids = new WeakMap(), sheetVersions = new WeakMap();
   let nextId = 0, nextSheetVersion = 0;
   const identity = node => {if (!ids.has(node)) ids.set(node, ++nextId); return ids.get(node);};
@@ -43,7 +48,10 @@
     [data-dsh-anchor-compat~="start-y"]{margin-top:0!important;margin-bottom:0!important}
     [data-dsh-anchor-compat~="center-y"]{margin-top:auto!important;margin-bottom:auto!important}`;
   alignment.textContent += '\n' + localMenuSurface + '[' + localMarker +
-    ']{left:var(--dsh-local-menu-left);top:var(--dsh-local-menu-top);right:auto;bottom:auto}';
+    ']{left:var(--dsh-local-menu-left)!important;top:var(--dsh-local-menu-top)!important;right:auto!important;bottom:auto!important}' +
+    '\n' + ordinaryMenu + '[' + localMarker + '][data-match-anchor-width],' +
+    childMenu + '[' + localMarker + '][data-submenu-layout="page"]' +
+    '{min-width:min(var(--dsh-local-menu-anchor-width), calc(100vw - 24px))}';
   (document.head || document.documentElement).append(alignment);
   Object.defineProperty(window, '__dshAnchorCompatibility', {value: state});
   function schedule() {
@@ -103,6 +111,7 @@
   function clearLocalMenu(menu) {
     menu.removeAttribute(localMarker);
     for (const key of localOffsets) remove.call(menu.style, key);
+    remove.call(menu.style, localAnchorWidth);
     localMenus.delete(menu);
   }
 
@@ -132,6 +141,43 @@
       .find(([x, y]) => fits(x, y)) ?? [wide, top];
   }
 
+  function abovePlacement(rect, width, height, viewport, inset, model) {
+    const margin = 12, gap = 8;
+    const top = Math.max(margin, inset);
+    const right = viewport.width - margin;
+    const bottom = viewport.height - margin;
+    const above = Math.min(bottom, rect.top - gap) - height;
+    if (model) {
+      const aligned = Math.min(viewport.width, rect.right) - width;
+      return [Math.max(margin, aligned), Math.max(top, above)];
+    }
+    const left = Math.max(margin, rect.left);
+    const wide = Math.max(margin, right - width);
+    const below = Math.max(top, rect.bottom + gap);
+    const fits = (x, y) => x >= margin && x + width <= right && y >= top && y + height <= bottom;
+    // The statistics panel tries an above-aligned window before the opposite
+    // side, followed by the two viewport-height candidates.
+    return [[left, above], [wide, Math.max(top, above)], [left, below], [wide, below], [left, top], [wide, top]]
+      .find(([x, y]) => fits(x, y)) ?? [wide, top];
+  }
+
+  function childPlacement(parent, width, viewport, inset, style, layout) {
+    const top = Math.max(12, inset);
+    if (layout === 'page') return [Math.max(12, parent.left), Math.max(top, parent.top)];
+    const rowOffset = parseFloat(get.call(style, '--dsh-submenu-row-offset')) || 0;
+    const height = parseFloat(get.call(style, '--dsh-submenu-height')) || 0;
+    const left = parent.right + 4;
+    return [left + width <= viewport.width - 12 ? left : parent.left - 4 - width,
+      Math.max(top, Math.min(parent.top + rowOffset, viewport.height - 12 - height))];
+  }
+
+  function setLocalProperty(style, key, value) {
+    if (get.call(style, key) !== value) {
+      if (value === '') remove.call(style, key);
+      else set.call(style, key, value);
+    }
+  }
+
   function positionLocalMenus(menus) {
     const root = document.documentElement;
     if (root.dataset.platform === 'darwin') return false;
@@ -141,20 +187,49 @@
       const name = get.call(anchor.style, names['anchor-name']).trim();
       if (name) anchors.set(name, anchors.has(name) ? null : anchor);
     }
+    for (const anchor of document.querySelectorAll('.yP-jnq_trigger[style*="--dsh-model-anchor"]')) {
+      const name = get.call(anchor.style, '--dsh-model-anchor').trim();
+      if (name) anchors.set(name, anchors.has(name) ? null : anchor);
+    }
     const placements = new Map();
+    const primary = [], children = [];
     for (const menu of menus) {
+      (menu.matches(childMenu) ? children : primary).push(menu);
+    }
+    for (const menu of [...primary, ...children]) {
       if (menu.parentElement !== document.body || !menu.matches(localMenuSurface)) return false;
-      const anchor = anchors.get(get.call(menu.style, names['position-anchor']).trim());
+      const model = menu.matches(modelMenu), statistics = menu.matches(statPanel), child = menu.matches(childMenu);
+      const key = model ? '--dsh-model-anchor' : child ? '--dsh-submenu-parent' : names['position-anchor'];
+      const anchor = anchors.get(get.call(menu.style, key).trim());
       const {anchorSide: side, anchorAlign: align} = menu.dataset;
-      if (!anchor || !anchor.getClientRects().length ||
-          !['top', 'bottom', 'right'].includes(side) || !['start', 'end'].includes(align)) return false;
+      if (!anchor || !anchor.getClientRects().length) return false;
+      if (!model && !statistics && !child &&
+          (!['top', 'bottom', 'right'].includes(side) || !['start', 'end'].includes(align))) return false;
       const style = getComputedStyle(menu);
-      const inset = get.call(style, '--dsh-frame-overlay-top').trim();
+      const contextual = menu.hasAttribute('data-context-menu') || menu.hasAttribute('data-contextual');
+      const inset = contextual ? '' : get.call(style, '--dsh-frame-overlay-top').trim();
       if (style.position !== 'fixed' || style.direction !== 'ltr' ||
           (inset !== '' && !/^-?\d+(?:\.\d+)?px$/.test(inset))) return false;
       const {width, height} = menu.getBoundingClientRect();
-      placements.set(menu, {anchor, offsets: localPlacement(anchor.getBoundingClientRect(),
-        width, height, viewport, parseFloat(inset) || 0, side, align)});
+      const rect = anchor.getBoundingClientRect(), top = parseFloat(inset) || 0;
+      const layout = menu.dataset.submenuLayout;
+      const matchWidth = menu.hasAttribute('data-match-anchor-width') || child && layout === 'page';
+      const minimum = matchWidth ? Math.min(rect.width, Math.max(0, viewport.width - 24)) : null;
+      const measuredWidth = minimum === null ? width : Math.max(width, minimum);
+      let offsets;
+      if (child) {
+        const owner = anchor.closest(ordinaryMenu);
+        const parent = placements.get(owner);
+        if (!parent) return false;
+        const [left, topEdge] = parent.offsets;
+        offsets = childPlacement({left, right: left + parent.width, top: topEdge},
+          measuredWidth, viewport, top, style, layout);
+      } else if (model || statistics) {
+        offsets = abovePlacement(rect, width, height, viewport, top, model);
+      } else {
+        offsets = localPlacement(rect, measuredWidth, height, viewport, top, side, align);
+      }
+      placements.set(menu, {anchor, offsets, minimum, width: measuredWidth});
     }
     // Read every rectangle before writing coordinates so siblings share layout.
     const bindingsChanged = placements.size !== localMenus.size ||
@@ -163,16 +238,16 @@
     for (const menu of localMenus.keys()) {
       if (!placements.has(menu)) clearLocalMenu(menu);
     }
-    for (const [menu, {anchor, offsets}] of placements) {
+    for (const [menu, {anchor, offsets, minimum}] of placements) {
       if (bindingsChanged) {
         localMenus.set(menu, anchor);
         resizeObserver?.observe(menu);
         resizeObserver?.observe(anchor);
       }
       for (const [index, offset] of offsets.entries()) {
-        const key = localOffsets[index], value = offset + 'px';
-        if (get.call(menu.style, key) !== value) set.call(menu.style, key, value);
+        setLocalProperty(menu.style, localOffsets[index], offset + 'px');
       }
+      setLocalProperty(menu.style, localAnchorWidth, minimum === null ? '' : minimum + 'px');
       if (!menu.hasAttribute(localMarker)) menu.setAttribute(localMarker, '');
     }
     return true;
@@ -180,8 +255,12 @@
 
   async function refresh() {
     frame = 0; pending = false;
-    const positioned = document.querySelectorAll(targets);
-    const candidates = positioned.length > 0 && Array.from(positioned).every(menu => menu.matches(localMenuSurface));
+    // A submenu anchor's name also begins with --dsh-submenu-parent. Count
+    // declarations of the positioning property, not values containing its name.
+    const positioned = Array.from(document.querySelectorAll(targets)).filter(element =>
+      get.call(element.style, names['position-anchor']) || get.call(element.style, '--dsh-submenu-parent') ||
+      (get.call(element.style, '--dsh-model-anchor') && element.matches('[role="menu"],[role="group"]')));
+    const candidates = positioned.length > 0 && positioned.every(menu => menu.matches(localMenuSurface));
     const backing = (!positioned.length || candidates) && Array.from(document.querySelectorAll(menuBackings))
       .find(node => getComputedStyle(node).display !== 'none');
     if (!last && !backing && candidates && positionLocalMenus(positioned)) {

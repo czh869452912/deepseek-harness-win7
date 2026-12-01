@@ -273,6 +273,52 @@ try{
   });
   result.rows.push({name:'sidebar-local-menu-position-and-vendor-fallback'});
   await sidebar.close();
+  const localPopups=await browser.newPage({viewport:{width:800,height:600}});
+  await localPopups.setContent('<style>' +
+    '.fixture{position:fixed;box-sizing:border-box;width:160px;height:76px}' +
+    '#trigger,.yP-jnq_trigger{position:fixed;left:650px;top:400px;width:42px;height:30px}' +
+    '#parentAnchor{position:absolute;inset:0}</style>');
+  await localPopups.addScriptTag({content:input.script});
+  await localPopups.evaluate(()=>{
+    const anchor=document.createElement('button');
+    anchor.id='trigger';anchor.style.anchorName='--root';
+    const parent=document.createElement('div');
+    parent.className='fixture _portal_70kcw_43';
+    parent.dataset.menuMaterial='translucent';
+    parent.dataset.anchorSide='bottom';
+    parent.dataset.anchorAlign='end';
+    parent.style.positionAnchor='--root';
+    parent.setAttribute('role','menu');
+    const parentAnchor=document.createElement('span');
+    parentAnchor.id='parentAnchor';parentAnchor.style.anchorName='--dsh-submenu-parent-fixture';
+    parent.append(parentAnchor);
+    const submenu=document.createElement('div');
+    submenu.className='fixture _submenu_70kcw_8';
+    submenu.dataset.menuMaterial='translucent';submenu.dataset.submenuLayout='side';
+    submenu.style.cssText='width:140px;--dsh-submenu-parent:--dsh-submenu-parent-fixture;--dsh-submenu-row-offset:20px;--dsh-submenu-height:76px';
+    const modelAnchor=document.createElement('button');
+    modelAnchor.className='yP-jnq_trigger';
+    modelAnchor.style.setProperty('--dsh-model-anchor','--model');
+    const model=document.createElement('div');
+    model.className='fixture yP-jnq_menu';model.setAttribute('role','group');
+    model.style.setProperty('--dsh-model-anchor','--model');
+    document.body.append(anchor,parent,submenu,modelAnchor,model);
+  });
+  await localPopups.waitForFunction(()=>{
+    const state=window.__dshAnchorCompatibility;
+    const parent=document.querySelector('._portal_70kcw_43').getBoundingClientRect();
+    const child=document.querySelector('._submenu_70kcw_8').getBoundingClientRect();
+    const model=document.querySelector('.yP-jnq_menu').getBoundingClientRect();
+    return state.localTarget && !state.checks && parent.x===532 && parent.y===434 &&
+      child.x===388 && child.y===454 && model.x===532 && model.y===316;
+  });
+  await localPopups.locator('._submenu_70kcw_8').evaluate(node=>{node.dataset.submenuLayout='page';});
+  await localPopups.waitForFunction(()=>{
+    const rect=document.querySelector('._submenu_70kcw_8').getBoundingClientRect();
+    return rect.x===532 && rect.y===434 && rect.width===160;
+  });
+  result.rows.push({name:'local-model-menu-and-nested-menu-placement'});
+  await localPopups.close();
   const literals=await browser.newPage();
   await literals.setContent('<style>#paint{background:color-mix(in srgb,#ff0000,#0000ff)}</style><div id="paint">literal</div>');
   await literals.addScriptTag({content:input.script});

@@ -73,7 +73,11 @@ function dshWrite(style,key,value){
   style.setProperty(key,value);
 }
 function dshPositionValue(target,key,value){dshWrite((target||document.documentElement).style,key,value);}
-function dshSetInline(node,key,value){dshWrite(node.style,key,'var('+value+')');}
+function dshApplyInline(inline) {
+  for (const [node, values] of inline) {
+    for (const [key, value] of Object.entries(values)) dshWrite(node.style, key, 'var('+value+')');
+  }
+}
 function dshCreateStyle() {
   const node = document.createElement('style');
   node.setAttribute('data-generated-by-polyfill', 'true');
@@ -107,8 +111,13 @@ function Su(e) {`);
 patch('let t = e.getAttribute("style");\n\treturn t ? /(?:^|;)\\s*position-anchor\\s*:/i.test(t) : !1;','return /(?:^|;)\\s*position-anchor\\s*:/i.test(dshInline(e));');
 patch('return xu.test((t = e.getAttribute("style")) == null ? "" : t);','return xu.test(dshInline(e));');
 patch('${e.getAttribute("style")}','${dshInline(e)}');
-patch('a.setAttribute("style", `${r.uuid}: var(${s}); \u0024{(g = a.getAttribute("style")) == null ? "" : g}`)',
-  'dshSetInline(a,r.uuid,s)');
+// The new UUID variables are consumed by the generated styles in wf(), after
+// xf() has resolved all anchors. Writing them during discovery makes the next
+// getComputedStyle() synchronously recalculate styles for the whole page.
+patch(')), a.setAttribute("style", `${r.uuid}: var(${s}); \u0024{(g = a.getAttribute("style")) == null ? "" : g}`), o[e]',
+  ')), o[e]');
+patch('Object.values(r).length && (wf(n, i, t.roots), Tf(a), yield Uf(r, t.useAnimationFrame))',
+  'Object.values(r).length && (dshApplyInline(i), wf(n, i, t.roots), Tf(a), yield Uf(r, t.useAnimationFrame))');
 assert.equal(code.split('n.style.setProperty(').length-1,8);
 // Measured values belong to the positioned element or its containing wrapper.
 // Keep the document-level fallback for declarations without a concrete target.
@@ -181,7 +190,7 @@ const record={schema:1,package:manifest.name,version:manifest.version,license:ma
   source:'https://github.com/oddbird/css-anchor-positioning',
   npm:JSON.parse(await readFile(join(source,'registry.json'),'utf8')).dist,
   input:{path:'dist/css-anchor-positioning-fn.js',bytes:bytes.length,sha256:hash(bytes)},
-  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:['Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules','Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables','Read local stylesheets through the Host compatibility adapter','Scope measured offsets to their positioned elements','Reuse pristine stylesheet parses','Expose reset for dynamic portal discovery']},
+  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:['Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules','Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables','Read local stylesheets through the Host compatibility adapter','Scope measured offsets to their positioned elements','Reuse pristine stylesheet parses','Batch generated inline declarations after anchor discovery','Expose reset for dynamic portal discovery']},
   output:{path:'anchor.js',bytes:output.length,sha256:hash(output)},
   licenseSha256:hash(await readFile(join(source,'LICENSE'))),
   thirdPartyLicenses:JSON.parse(await readFile(join(source,'third-party-inputs.json'),'utf8')),

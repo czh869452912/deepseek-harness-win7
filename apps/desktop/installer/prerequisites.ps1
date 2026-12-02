@@ -42,6 +42,28 @@ function Test-RebootPending {
   return $false
 }
 
+function Test-DllLoader {
+  if (!('Dsh.Win7DllLoader' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace Dsh {
+    public static class Win7DllLoader {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetModuleHandle(string name);
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern IntPtr GetProcAddress(IntPtr module, string name);
+        public static bool IsAvailable() {
+            IntPtr kernel = GetModuleHandle("kernel32.dll");
+            return kernel != IntPtr.Zero && GetProcAddress(kernel, "AddDllDirectory") != IntPtr.Zero;
+        }
+    }
+}
+'@
+  }
+  return [Dsh.Win7DllLoader]::IsAvailable()
+}
+
 function Get-PrerequisiteState {
   $version = [Environment]::OSVersion.Version
   $win7 = $version.Major -eq 6 -and $version.Minor -eq 1
@@ -55,6 +77,7 @@ function Get-PrerequisiteState {
     WMF3 = [Version]$ps -ge [Version]'3.0' -and [Version]$ps -lt [Version]'4.0'
     SSU = !$win7 -or (Test-ServicingPackage 'KB4490628')
     SHA2 = !$win7 -or (Test-ServicingPackage 'KB4474419')
+    DllLoader = !$win7 -or (Test-DllLoader)
     D3D = !$win7 -or [IO.File]::Exists([IO.Path]::Combine($env:WINDIR, 'System32\D3DCompiler_47.dll'))
   }
 }
@@ -90,27 +113,32 @@ function Invoke-OfflineInstaller([string]$Name, [string]$Arguments) {
 
 function Invoke-Prerequisites([string]$SelectedEdition, [string]$Architecture) {
   $state = Get-PrerequisiteState
-  $missing = @('SSU','SHA2','D3D','Net','PowerShell') | Where-Object { !$state[$_] }
+  $missing = @('SSU','SHA2','DllLoader','D3D','Net','PowerShell') | Where-Object { !$state[$_] }
   if (!$missing) { Write-SetupLog 'Prerequisites already satisfied'; return 0 }
   Write-SetupLog ('Missing: ' + ($missing -join ', '))
-  if ($SelectedEdition -eq 'standard') { return 2 }
+  if ($SelectedEdition -eq 'standard') {
+    if (!$state.DllLoader) { return 6 }
+    return 2
+  }
   if (!$state.Win7) { Write-SetupLog 'Win7 offline updates cannot be applied to this OS'; return 2 }
   if ($state.WMF3) { Write-SetupLog 'Remove WMF 3.0 using Microsoft guidance before WMF 5.1'; return 3 }
   if (Test-RebootPending) { Write-SetupLog 'A pending servicing reboot must finish first'; return 3010 }
   foreach ($item in @(
       @('SSU', ('ssu-' + $Architecture + '.msu')),
       @('SHA2', ('sha2-' + $Architecture + '.msu')),
+      @('DllLoader', ('dll-loader-' + $Architecture + '.msu')),
       @('D3D', ('d3d-' + $Architecture + '.msu')),
       @('Net', 'net472.exe'),
       @('PowerShell', ('wmf-' + $Architecture + '.msu')))) {
     if ($state[$item[0]]) { continue }
+    if ($item[0] -eq 'DllLoader' -and (Get-PrerequisiteState).DllLoader) { continue }
     $code = Invoke-OfflineInstaller $item[1] '/q /norestart'
     if ($code -eq 3010 -or $code -eq 1641 -or $code -eq 2359301) { return 3010 }
     if ($code -ne 0 -and $code -ne 2359302) { throw ('Prerequisite failed: ' + $item[0] + ' exit=' + $code) }
     if (Test-RebootPending) { return 3010 }
   }
   $after = Get-PrerequisiteState
-  foreach ($key in @('SSU','SHA2','D3D','Net','PowerShell')) {
+  foreach ($key in @('SSU','SHA2','DllLoader','D3D','Net','PowerShell')) {
     if (!$after[$key]) { throw ('Prerequisite remains unavailable: ' + $key) }
   }
   Write-SetupLog 'Offline prerequisites installed and verified'

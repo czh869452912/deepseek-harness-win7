@@ -7,6 +7,31 @@ import pytest
 from scripts import windows_prerequisites as prereq
 
 
+def test_win7_launch_reports_missing_loader_before_cli_import(monkeypatch, capsys):
+    import builtins
+    from pathlib import Path
+    import runpy
+    import sys
+
+    real_import = builtins.__import__
+
+    def missing_socket(name, *args, **kwargs):
+        if name == '_socket':
+            raise ImportError('DLL load failed: The parameter is incorrect')
+        if name == 'apps.cli.main':
+            pytest.fail('CLI imported before the loader check')
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(sys, 'getwindowsversion', lambda: (6, 1), raising=False)
+    monkeypatch.setattr(builtins, '__import__', missing_socket)
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh.py'), run_name='__main__')
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert 'KB3063858' in message and 'restart' in message and 'DLL load failed' in message
+
+
 @pytest.fixture(autouse=True)
 def isolated_source_boundary(tmp_path, monkeypatch):
     monkeypatch.setattr(prereq, 'ROOT', tmp_path / 'source')
@@ -34,10 +59,10 @@ def offline_inputs(tmp_path, monkeypatch):
 
 
 def test_fixed_manifest_selects_complete_architecture_sets():
-    assert len(prereq.inputs('both')) == 9
+    assert len(prereq.inputs('both')) == 11
     for arch in ('x86', 'x64'):
         rows = prereq.inputs(arch)
-        assert len(rows) == 5
+        assert len(rows) == 6
         assert all(row['architecture'] in (arch, 'x86-x64') for row in rows)
     with pytest.raises(ValueError):
         prereq.inputs('arm64')

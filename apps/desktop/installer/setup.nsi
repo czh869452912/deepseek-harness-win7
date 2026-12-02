@@ -155,12 +155,16 @@ Section "Desktop" SEC_DESKTOP
     SetErrorLevel 3010
     Abort
 !if "${EDITION}" == "standard"
+  ${ElseIf} $0 == 6
+    MessageBox MB_ICONSTOP "Windows 7 is missing the DLL loader update required by Python. Use the All-in-One installer or run upgrade-win7.bat from dsh-win7-offline-upgrade.zip as administrator, restart Windows, and retry. Log: $PrereqLog" /SD IDOK
+    SetErrorLevel 6
+    Abort
   ${ElseIf} $0 == 2
     StrCpy $PrereqLimited 1
     DetailPrint "Installing Standard with reduced environment capabilities; no system updates executed. Log: $PrereqLog"
 !endif
   ${ElseIf} $0 != 0
-    MessageBox MB_ICONSTOP "Prerequisites are unavailable or installation failed. Windows 7 needs SSU KB4490628, SHA-2 KB4474419, D3DCompiler47 KB4019990, .NET 4.7.2 and PowerShell 5.1. WMF 3.0 must first be removed using Microsoft guidance. Standard users can use the AIO installer. Log: $PrereqLog" /SD IDOK
+    MessageBox MB_ICONSTOP "Prerequisites are unavailable or installation failed. Windows 7 needs SSU KB4490628, SHA-2 KB4474419, the DLL loader update KB3063858 or equivalent, D3DCompiler47 KB4019990, .NET 4.7.2 and PowerShell 5.1. WMF 3.0 must first be removed using Microsoft guidance. Standard users can use the AIO installer. Log: $PrereqLog" /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}

@@ -34,7 +34,7 @@ def inputs(architecture):
     if manifest.get('schema') != 1:
         raise ValueError('Invalid fixed prerequisite manifest')
     rows = [row for row in manifest['inputs'] if architecture == 'both' or row['architecture'] in (architecture, 'x86-x64')]
-    expected = {kind + '-' + arch for kind in ('ssu', 'sha2', 'd3d', 'wmf')
+    expected = {kind + '-' + arch for kind in ('ssu', 'sha2', 'dll-loader', 'd3d', 'wmf')
                 for arch in (('x86', 'x64') if architecture == 'both' else (architecture,))} | {'net472'}
     if {row['id'] for row in rows} != expected or len(rows) != len(expected):
         raise ValueError('Fixed prerequisite set is incomplete or duplicated')

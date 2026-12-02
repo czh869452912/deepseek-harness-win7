@@ -17,11 +17,12 @@ def observe_flows(architecture):
 $ErrorActionPreference='Stop'
 . '__SCRIPT__' -LibraryOnly
 $results=@()
-foreach($scenario in @('ready','standard','modern','wmf3','pending','install','already','reboot','failure','unavailable','reboot-after')) {
+foreach($scenario in @('ready','standard','standard-loader-missing','modern','wmf3','pending','install','already','reboot','loader-reboot','loader-equivalent','failure','unavailable','reboot-after')) {
   $script:scenario=$scenario
   $script:steps=New-Object Collections.Generic.List[string]
-  $script:state=@{Win7=$true;Net=$false;PowerShell=$false;SSU=$false;SHA2=$false;D3D=$false;WMF3=$false}
-  if($scenario -eq 'ready'){foreach($key in @('Net','PowerShell','SSU','SHA2','D3D')){$script:state[$key]=$true}}
+  $script:state=@{Win7=$true;Net=$false;PowerShell=$false;SSU=$false;SHA2=$false;DllLoader=$false;D3D=$false;WMF3=$false}
+  if($scenario -eq 'ready'){foreach($key in @('Net','PowerShell','SSU','SHA2','DllLoader','D3D')){$script:state[$key]=$true}}
+  if($scenario -eq 'standard' -or $scenario -eq 'modern'){$script:state.DllLoader=$true}
   if($scenario -eq 'modern'){$script:state.Win7=$false}
   if($scenario -eq 'wmf3'){$script:state.WMF3=$true}
   function Write-SetupLog([string]$Text) { }
@@ -31,14 +32,16 @@ foreach($scenario in @('ready','standard','modern','wmf3','pending','install','a
     $script:steps.Add($Name)
     if($script:scenario -eq 'failure'){return 2149842967}
     if($script:scenario -eq 'reboot'){return 3010}
-    $key=@{'ssu-x64.msu'='SSU';'sha2-x64.msu'='SHA2';'d3d-x64.msu'='D3D';'net472.exe'='Net';'wmf-x64.msu'='PowerShell'}[$Name]
+    $key=@{'ssu-x64.msu'='SSU';'sha2-x64.msu'='SHA2';'dll-loader-x64.msu'='DllLoader';'d3d-x64.msu'='D3D';'net472.exe'='Net';'wmf-x64.msu'='PowerShell'}[$Name]
     if(!$key){throw ('Unexpected installer input: '+$Name)}
     if($script:scenario -ne 'unavailable'){$script:state[$key]=$true}
+    if($script:scenario -eq 'loader-reboot' -and $key -eq 'DllLoader'){return 3010}
+    if($script:scenario -eq 'loader-equivalent' -and $key -eq 'SHA2'){$script:state.DllLoader=$true}
     if($script:scenario -eq 'already'){return 2359302}
     return 0
   }
   try {
-    $edition='aio';if($scenario -eq 'standard'){$edition='standard'}
+    $edition='aio';if($scenario -like 'standard*'){$edition='standard'}
     $code=Invoke-Prerequisites $edition 'x64'
     $results+=@{scenario=$scenario;code=$code;steps=@($script:steps.ToArray())}
   } catch {$results+=@{scenario=$scenario;error=$_.Exception.Message;steps=@($script:steps.ToArray())}}
@@ -62,7 +65,7 @@ def test_x86_policy_selects_matching_system_packages_and_preserves_stop_boundari
     rows = observe_flows('x86')
     for scenario in ('install', 'already'):
         assert rows[scenario]['code'] == 0
-        assert rows[scenario]['steps'] == ['ssu-x86.msu', 'sha2-x86.msu', 'd3d-x86.msu', 'net472.exe', 'wmf-x86.msu']
+        assert rows[scenario]['steps'] == ['ssu-x86.msu', 'sha2-x86.msu', 'dll-loader-x86.msu', 'd3d-x86.msu', 'net472.exe', 'wmf-x86.msu']
     for scenario in ('reboot', 'reboot-after'):
         assert rows[scenario]['code'] == 3010 and rows[scenario]['steps'] == ['ssu-x86.msu']
     assert rows['failure']['steps'] == ['ssu-x86.msu'] and '2149842967' in rows['failure']['error']
@@ -70,7 +73,8 @@ def test_x86_policy_selects_matching_system_packages_and_preserves_stop_boundari
     assert rows['wmf3']['code'] == 3 and rows['wmf3']['steps'] == []
 
 
-@pytest.mark.parametrize('scenario,code', [('ready', 0), ('standard', 2), ('modern', 2), ('wmf3', 3), ('pending', 3010)])
+@pytest.mark.parametrize('scenario,code', [('ready', 0), ('standard', 2), ('standard-loader-missing', 6),
+                                          ('modern', 2), ('wmf3', 3), ('pending', 3010)])
 def test_no_unrequested_or_inapplicable_system_mutations(flows, scenario, code):
     assert flows[scenario] == dict(scenario=scenario, code=code, steps=[])
 
@@ -78,7 +82,15 @@ def test_no_unrequested_or_inapplicable_system_mutations(flows, scenario, code):
 @pytest.mark.parametrize('scenario', ['install', 'already'])
 def test_verified_install_order_and_already_installed_status(flows, scenario):
     assert flows[scenario]['code'] == 0
-    assert flows[scenario]['steps'] == ['ssu-x64.msu', 'sha2-x64.msu', 'd3d-x64.msu', 'net472.exe', 'wmf-x64.msu']
+    assert flows[scenario]['steps'] == ['ssu-x64.msu', 'sha2-x64.msu', 'dll-loader-x64.msu',
+                                        'd3d-x64.msu', 'net472.exe', 'wmf-x64.msu']
+
+
+def test_loader_reboot_and_equivalent_update(flows):
+    assert flows['loader-reboot']['code'] == 3010
+    assert flows['loader-reboot']['steps'] == ['ssu-x64.msu', 'sha2-x64.msu', 'dll-loader-x64.msu']
+    assert flows['loader-equivalent']['code'] == 0
+    assert 'dll-loader-x64.msu' not in flows['loader-equivalent']['steps']
 
 
 @pytest.mark.parametrize('scenario', ['reboot', 'reboot-after'])

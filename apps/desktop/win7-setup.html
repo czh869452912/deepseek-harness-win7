@@ -8,7 +8,7 @@
 <li>确认系统已安装 Windows 7 SP1。保存工作，并退出 DeepSeek Harness 主窗口和托盘图标。</li>
 <li>将同级分发的 <code>dsh-win7-offline-upgrade.zip</code> 完整解压到本地普通文件夹。不要直接从 ZIP 内运行脚本。</li>
 <li>右键 <code>upgrade-win7.bat</code>，选择“以管理员身份运行”。脚本自动选择当前系统的 x86/x64 补丁，只安装缺失组件。</li>
-<li>处理顺序为 SSU KB4490628 → SHA-2 KB4474419 → D3DCompiler47 KB4019990 → .NET 4.7.2 → WMF 5.1。若提示需要重启，请重启后再次运行同一脚本；未完成重启前不会继续后续补丁。</li>
+<li>处理顺序为 SSU KB4490628 → SHA-2 KB4474419 → DLL 加载器 KB3063858 → D3DCompiler47 KB4019990 → .NET 4.7.2 → WMF 5.1。已有等效 DLL 加载能力时跳过 KB3063858。若提示需要重启，请重启后再次运行同一脚本。</li>
 <li>如果原有 WMF 3.0，请先依照微软说明移除该版本。未知安装错误会停止升级，保留日志，不自动卸载系统组件。</li>
 <li>完成后重新启动 DeepSeek Harness。AIO 安装包提供同一组件链，也可作为替代入口；需要重启时，重启后再次运行安装包。</li>
 </ol>
@@ -26,5 +26,6 @@
 <ul><li><a href="https://www.catalog.update.microsoft.com/Search.aspx?q=KB4490628">SSU KB4490628</a></li>
 <li><a href="https://www.catalog.update.microsoft.com/Search.aspx?q=KB4474419">SHA-2 KB4474419</a></li>
 <li><a href="https://www.catalog.update.microsoft.com/Search.aspx?q=KB4019990">D3DCompiler47 KB4019990</a></li>
+<li>DLL 加载器 KB3063858（<a href="https://www.microsoft.com/en-us/download/details.aspx?id=47409">x86</a> / <a href="https://www.microsoft.com/en-us/download/details.aspx?id=47442">x64</a>）</li>
 <li><a href="https://dotnet.microsoft.com/en-us/download/dotnet-framework/thank-you/net472-offline-installer">.NET Framework 4.7.2</a></li></ul>
 </html>

@@ -25,6 +25,24 @@
       "catalogSha1": "1365fb557d5e5917cbf59b507eac066ad89ea3f7"
     },
     {
+      "id": "dll-loader-x64",
+      "architecture": "x64",
+      "url": "https://download.microsoft.com/download/0/8/E/08E0386B-F6AF-4651-8D1B-C0A95D2731F0/Windows6.1-KB3063858-x64.msu",
+      "source": "https://www.microsoft.com/en-us/download/details.aspx?id=47442",
+      "bytes": 1785445,
+      "sha256": "6fec4e38cdcbdaa334937a2ef38bad6800e9c80cb513183451b4049e84479a85",
+      "filename": "Windows6.1-KB3063858-x64.msu"
+    },
+    {
+      "id": "dll-loader-x86",
+      "architecture": "x86",
+      "url": "https://download.microsoft.com/download/c/9/6/c96cd606-3e05-4e1c-b201-51211ae80b1e/Windows6.1-KB3063858-x86.msu",
+      "source": "https://www.microsoft.com/en-us/download/details.aspx?id=47409",
+      "bytes": 925956,
+      "sha256": "a95dda6b57b8012b0ada9543ba667f48a99de8fe93030a8fe8c9d5c2e5c038c1",
+      "filename": "Windows6.1-KB3063858-x86.msu"
+    },
+    {
       "id": "net472",
       "architecture": "x86-x64",
       "url": "https://download.microsoft.com/download/f/3/a/f3a6af84-da23-40a5-8d1c-49cc10c8e76f/NDP472-KB4054530-x86-x64-AllOS-ENU.exe",

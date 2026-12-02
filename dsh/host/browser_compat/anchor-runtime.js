@@ -4,6 +4,44 @@
 (function () {
   if (typeof document === 'undefined' || typeof CSS === 'undefined' ||
       CSS.supports('anchor-name: --dsh-native') || window.__dshAnchorCompatibility) return;
+  // Match the pinned focus rule in place, including its cascade specificity.
+  // Changing the root input mode would otherwise invalidate the entire body.
+  const root = document.documentElement;
+  const modality = 'data-input-modality';
+  const pointerFocus = 'data-dsh-pointer-focus';
+  const globalFocusRule = /^html\[data-input-modality=(?:"pointer"|'pointer'|pointer)\] body :focus-visible:not\(:read-write\)$/;
+  const focusSheets = new WeakSet();
+  let markedFocus;
+  function updatePointerFocus() {
+    // document.activeElement also covers retargeted focus on a shadow host,
+    // which is the element reachable by the original document selector.
+    const active = document.activeElement;
+    const next = active && active !== document.body && active !== root && root.getAttribute(modality) === 'pointer' ? active : null;
+    if (next === markedFocus) return;
+    markedFocus?.removeAttribute(pointerFocus);
+    next?.setAttribute(pointerFocus, '');
+    markedFocus = next;
+  }
+  function localizeFocusRules(rules) {
+    for (const rule of rules) {
+      if (globalFocusRule.test(rule.selectorText) &&
+          rule.style.getPropertyValue('--dsw-focus-ring-color').trim() === 'transparent') {
+        rule.selectorText = `html body [${pointerFocus}]:focus-visible:not(:read-write)`;
+      } else if (rule instanceof CSSGroupingRule) localizeFocusRules(rule.cssRules);
+    }
+  }
+  function localizeFocusSheet(sheet) {
+    if (!sheet || focusSheets.has(sheet)) return;
+    let rules;
+    try {rules = sheet.cssRules;} catch {return;}
+    focusSheets.add(sheet);
+    localizeFocusRules(rules);
+  }
+  new MutationObserver(updatePointerFocus).observe(root, {attributes: true, attributeFilter: [modality]});
+  document.addEventListener('focusin', updatePointerFocus, true);
+  document.addEventListener('focusout', () => queueMicrotask(updatePointerFocus), true);
+  for (const sheet of document.styleSheets) localizeFocusSheet(sheet);
+  updatePointerFocus();
   const prototype = CSSStyleDeclaration.prototype;
   const set = prototype.setProperty, get = prototype.getPropertyValue;
   const remove = prototype.removeProperty, priority = prototype.getPropertyPriority;
@@ -307,6 +345,12 @@
     } finally {running = false; if (pending) schedule();}
   }
   const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === 'characterData') localizeFocusSheet(record.target.parentElement?.sheet);
+      if (record.type !== 'childList') continue;
+      localizeFocusSheet(record.target.sheet);
+      for (const node of record.addedNodes) localizeFocusSheet(node.sheet);
+    }
     // A text edit can move a target, but only style text or element changes
     // can affect the inventory used by signature().
     if (records.some(record => {
@@ -322,7 +366,12 @@
     scheduleAlignment();
   });
   observer.observe(document, observeOptions);
-  document.addEventListener('load', event => {if (event.target instanceof HTMLLinkElement) schedule();}, true);
+  document.addEventListener('load', event => {
+    if (event.target instanceof HTMLLinkElement) {
+      localizeFocusSheet(event.target.sheet);
+      schedule();
+    }
+  }, true);
   window.addEventListener('pagehide', () => {
     observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(alignmentFrame);
     resizeObserver?.disconnect();

@@ -463,6 +463,28 @@ try{
   }),'rgb(0, 128, 128)');
   result.rows.push({name:'menu-inherits-first-frame-and-theme-update-takes-priority'});
   await menuColors.close();
+  const focus = await browser.newPage();
+  await focus.setContent('<button>Action</button><input value="Editable">');
+  await focus.addScriptTag({content:input.script});
+  await focus.evaluate(()=>{
+    const style = document.createElement('style');
+    style.textContent = `:focus-visible{outline:2px solid rgb(65,118,230)}
+      html[data-input-modality=pointer] body :focus-visible:not(:read-write){--dsw-focus-ring-color:transparent;outline-color:rgba(0,0,0,0)}`;
+    document.head.append(style);
+  });
+  await focus.keyboard.press('Tab');
+  const color = label => focus.locator(label).evaluate(node=>getComputedStyle(node).outlineColor);
+  assert.equal(await color('button'),'rgb(65, 118, 230)');
+  await focus.evaluate(()=>{document.documentElement.dataset.inputModality='pointer';});
+  await focus.waitForFunction(()=>document.activeElement.hasAttribute('data-dsh-pointer-focus'));
+  assert.equal(await color('button'),'rgba(0, 0, 0, 0)');
+  await focus.locator('input').focus();
+  assert.equal(await color('input'),'rgb(65, 118, 230)');
+  assert.equal(await focus.locator('button').getAttribute('data-dsh-pointer-focus'),null);
+  await focus.evaluate(()=>{document.documentElement.dataset.inputModality='keyboard';});
+  assert.equal(await focus.locator('[data-dsh-pointer-focus]').count(),0);
+  result.rows.push({name:'legacy-focus-mode-localizes-the-pinned-rule-and-preserves-editable-feedback'});
+  await focus.close();
   if(modernExecutable){
     const modern=await chromium.launch({executablePath:modernExecutable,headless:true});
     try{

@@ -210,6 +210,25 @@ Object.defineProperty(window, Symbol.for('deepseek-win7.host.stylesheets'), {
   value: {url: stylesheetURL, read: readStylesheet}, configurable: true,
 });
 
+const escapedInlineDeclarations = String.raw`[style*="\\"]`;
+function inspectDocumentStyles(visit) {
+  let readable = !document.adoptedStyleSheets?.length;
+  function inspect(rules) {
+    for (const rule of rules) {
+      if (rule instanceof CSSImportRule) {
+        if (rule.styleSheet) inspect(rule.styleSheet.cssRules);
+        else readable = false;
+      } else if (rule instanceof CSSGroupingRule) inspect(rule.cssRules);
+      else visit(rule);
+    }
+  }
+  for (const sheet of document.styleSheets) {
+    try {inspect(sheet.cssRules);}
+    catch {readable = false;}
+  }
+  return readable;
+}
+
 // At a child that inherits the stroke color, the four derived tokens compute
 // to the same values as on its parent. Keep the original declarations at each
 // potential rebind and retain their specificity, cascade position and values.
@@ -217,39 +236,30 @@ function scopeElevationRules(managed, externalScopes) {
   const original = 'body, body *';
   const prefix = '--dsw-elevation-';
   const derived = ['stroke', 'panel', 'prominent', 'soft'].map(name => prefix + name);
-  const inline = `[style*="${prefix}"], ${String.raw`[style*="\\"]`}`;
+  const inline = `[style*="${prefix}"], ${escapedInlineDeclarations}`;
   const sources = new Set([inline, `:is(${inline}) > *`]);
   const found = new Set();
-  let supported = !externalScopes && !document.adoptedStyleSheets?.length;
-  function inspect(rules) {
-    for (const rule of rules) {
-      if (rule instanceof CSSStyleRule) {
-        const {style, selectorText} = rule;
-        if ((selectorText === original || selectorText === managed.get(rule)) &&
-            style.length === derived.length &&
-            style.getPropertyValue(derived[0]).trim() === `0 0 0 0.5px var(${prefix}stroke-color)` &&
-            derived.slice(1).every(name => style.getPropertyValue(name).trim().startsWith(`var(${derived[0]}),`))) {
-          found.add(rule);
-        } else if (derived.some(name => style.getPropertyValue(name))) {
-          // A plugin can explicitly override a derived value. Preserve the
-          // original reset on every child in this case.
-          supported = false;
-        } else if (style.getPropertyValue(prefix + 'stroke-color')) {
-          if (/::|:(?:before|after|first-letter|first-line)\b|\\/.test(selectorText) ||
-              !CSS.supports(`selector(:where(${selectorText}))`)) supported = false;
-          else sources.add(selectorText);
-        }
-      } else if (rule instanceof CSSImportRule) {
-        if (rule.styleSheet) inspect(rule.styleSheet.cssRules);
-        else supported = false;
-      } else if (rule instanceof CSSGroupingRule) inspect(rule.cssRules);
-      else if (rule.cssText.includes(prefix)) supported = false;
-    }
-  }
-  for (const sheet of document.styleSheets) {
-    try {inspect(sheet.cssRules);}
-    catch {supported = false;}
-  }
+  let supported = !externalScopes;
+  const readable = inspectDocumentStyles(rule => {
+    if (rule instanceof CSSStyleRule) {
+      const {style, selectorText} = rule;
+      if ((selectorText === original || selectorText === managed.get(rule)) &&
+          style.length === derived.length &&
+          style.getPropertyValue(derived[0]).trim() === `0 0 0 0.5px var(${prefix}stroke-color)` &&
+          derived.slice(1).every(name => style.getPropertyValue(name).trim().startsWith(`var(${derived[0]}),`))) {
+        found.add(rule);
+      } else if (derived.some(name => style.getPropertyValue(name))) {
+        // A plugin can explicitly override a derived value. Preserve the
+        // original reset on every child in this case.
+        supported = false;
+      } else if (style.getPropertyValue(prefix + 'stroke-color')) {
+        if (/::|:(?:before|after|first-letter|first-line)\b|\\/.test(selectorText) ||
+            !CSS.supports(`selector(:where(${selectorText}))`)) supported = false;
+        else sources.add(selectorText);
+      }
+    } else if (rule.cssText.includes(prefix)) supported = false;
+  });
+  supported &&= readable;
   for (const rule of managed.keys()) {
     if (!found.has(rule) && rule.selectorText === managed.get(rule)) rule.selectorText = original;
   }
@@ -261,6 +271,30 @@ function scopeElevationRules(managed, externalScopes) {
   }
 }
 
+function indexPaletteScopes(tokens, externalScopes) {
+  if (externalScopes) return '*';
+  const sources = new Set([':root', '[style*="container" i]', escapedInlineDeclarations]);
+  for (const token of tokens) sources.add(`[style*="${token}"]`);
+  const tokenNames = [...tokens];
+  const mayDefineScope = style => style.getPropertyValue('container-type') ||
+    tokenNames.some(token => style.getPropertyValue(token));
+  let supported = true;
+  const readable = inspectDocumentStyles(rule => {
+    if (rule instanceof CSSStyleRule) {
+      if (!mayDefineScope(rule.style)) return;
+      const selector = rule.selectorText;
+      if (/::|:(?:before|after|first-letter|first-line)\b/.test(selector) ||
+          !CSS.supports(`selector(:is(${selector}))`)) supported = false;
+      else sources.add(selector);
+    } else if ((rule instanceof CSSKeyframesRule && Array.from(rule.cssRules).some(frame => mayDefineScope(frame.style))) ||
+               (/^@property\b/.test(rule.cssText) && tokenNames.some(token => rule.cssText.includes(token)))) {
+      supported = false;
+    }
+  });
+  return readable && supported ? [...sources].join(', ') : '*';
+}
+
+let externalScopes = false;
 function installColorMix() {
   if (CSS.supports('color', 'color-mix(in srgb, red, blue)')) return {active: false, dispose() {}};
   let expressions = new Map(), active = new Map(), serial = 0, pending = false;
@@ -270,10 +304,11 @@ function installColorMix() {
   const saved = new WeakMap(), mediaListeners = new Map();
   let disposed = false, pendingFrame = 0, interactionFrame = 0, watchFrame = 0;
   let stylesDirty = true, mediaDirty = true;
-  let changingElevation = false, externalScopes = false;
+  let paletteSelector = '*';
+  let changingElevation = false, hasAdoptedStyles = false;
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
   const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, paletteResolutions: 0,
-    invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
+    invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, indexedScopes: false, disposed: false, errors: []};
   const containers = new Map();
   let unmeasured = 0;
   const containerObserver = typeof ResizeObserver === 'function' && new ResizeObserver(entries => {
@@ -379,6 +414,8 @@ function installColorMix() {
     changingElevation = true;
     try {scopeElevationRules(elevationRules, externalScopes);}
     finally {changingElevation = false;}
+    if (expressions.size) paletteSelector = indexPaletteScopes(tokens, externalScopes);
+    facts.indexedScopes = expressions.size > 0 && paletteSelector !== '*';
   }
   function release(element, name) {
     const values = saved.get(element), previous = values?.get(name);
@@ -402,6 +439,11 @@ function installColorMix() {
     pending = false; pendingFrame = 0;
     if (disposed) return;
     const started = performance.now();
+    const adopted = Boolean(document.adoptedStyleSheets?.length);
+    if (adopted !== hasAdoptedStyles) {
+      hasAdoptedStyles = adopted;
+      stylesDirty = true;
+    }
     if (stylesDirty) styles();
     facts.refreshes++; syncMedia();
     if (!expressions.size) {
@@ -417,14 +459,18 @@ function installColorMix() {
     const values = new Array(tokenNames.length);
     const snapshots = [];
     facts.visited = 0;
-    // Read the full palette before writing generated properties. Interleaved
-    // reads and writes otherwise force descendant style recalculation repeatedly.
-    for (const element of document.querySelectorAll('*')) {
+    // CSS custom properties inherit their computed value. Walk only possible
+    // declarations and query containers in normal DOM order, then use the
+    // closest indexed ancestor as the parent palette through unindexed nodes.
+    // Keep all style reads ahead of writes to avoid repeated recalculation.
+    for (const element of document.querySelectorAll(paletteSelector)) {
       facts.visited++;
       if (!element.style || element.tagName === 'STYLE' || element.tagName === 'SCRIPT') continue;
       const computed = getComputedStyle(element);
       if (containerObserver) trackContainer(element, computed.containerType);
-      const parentPalette = elementPalettes.get(element.parentElement);
+      let parent = element.parentElement;
+      while (parent && !elementPalettes.has(parent)) parent = parent.parentElement;
+      const parentPalette = elementPalettes.get(parent);
       let inherited = parentPalette !== undefined;
       for (let index = 0; index < tokenNames.length; index++) {
         const value = computed.getPropertyValue(tokenNames[index]).trim();
@@ -446,6 +492,14 @@ function installColorMix() {
       }
       elementPalettes.set(element, palette);
       snapshots.push({element, previous, palette, parentPalette});
+    }
+    for (const element of containers.keys()) {
+      if (!elementPalettes.has(element)) trackContainer(element, 'normal');
+    }
+    for (const element of scopes) {
+      if (elementPalettes.has(element)) continue;
+      clear(element);
+      written.set(element, element.getAttribute('style'));
     }
     for (const {element, previous, palette, parentPalette} of snapshots) {
       if (!palette) {
@@ -561,11 +615,12 @@ function installColorMix() {
     }
   }
   observeCSSOM(CSSStyleRule.prototype, 'selectorText', 'set', rule => {
-    if (!changingElevation && rule.style.cssText.includes('--dsw-elevation-')) changedRule(rule);
+    if (!changingElevation) changedRule(rule);
   });
   for (const name of ['setProperty', 'removeProperty', 'cssText']) {
     observeCSSOM(CSSStyleDeclaration.prototype, name, name === 'cssText' ? 'set' : 'value', (style, [text]) => {
-      if (style.parentRule && (name === 'cssText' || typeof text === 'string' && text.startsWith('--dsw-elevation-'))) {
+      if (style.parentRule && (name === 'cssText' || tokens.has(text) || text === 'container' || text === 'container-type' ||
+          typeof text === 'string' && text.startsWith('--dsw-elevation-'))) {
         changedRule(style.parentRule);
       }
     });
@@ -576,9 +631,7 @@ function installColorMix() {
     invalidateStyles();
   }
   observeCSSOM(Element.prototype, 'attachShadow', 'value', requireOriginalScopes);
-  observeCSSOM(CSS, 'registerProperty', 'value', (_, [definition]) => {
-    if (definition?.name?.startsWith('--dsw-elevation-')) requireOriginalScopes();
-  });
+  observeCSSOM(CSS, 'registerProperty', 'value', requireOriginalScopes);
   observeCSSOM(Document.prototype, 'adoptedStyleSheets', 'set', invalidateStyles);
   function setDisabled(value) {
     const before = disabledProperty.get.call(this);

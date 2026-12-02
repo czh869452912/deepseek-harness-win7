@@ -406,11 +406,13 @@ try{
     .swatch{background:color-mix(in srgb,var(--paint),#0000ff);color:color-mix(in srgb,var(--edge),#ffffff)}
     #minified{--alpha:#0000ff80;background:color-mix(in srgb,var(--alpha)50%,white)}
     #empty:empty{--paint:#00ff00}
+    #relational:has(.selected){--paint:#00ff00}
     #flex{display:flex;width:240px}
     #measure{flex:1;container-type:inline-size}
     @container (min-width:140px){#sized{--paint:#00ff00}}
   </style><section id="local"><div id="palette" class="swatch"><span class="swatch">text</span></div></section>
-    <div id="minified"></div><div id="empty" class="swatch">full</div>
+    <div id="minified"></div><div id="empty" class="swatch">full</div><div id="relational" class="swatch"><span></span></div>
+    <div id="neutral">${'<span>history</span>'.repeat(250)}</div>
     <div id="flex"><span>short</span><section id="measure"><div id="sized" class="swatch">sized</div></section></div>`);
   await colors.evaluate(()=>{
     window.originalDisabledSetter=Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set;
@@ -431,6 +433,20 @@ try{
     },{color,owned});
   }
   await checkPalette('rgb(0, 128, 128)',true);
+  assert.equal(await colors.evaluate(()=>{
+    const {visited,indexedScopes}=window[Symbol.for('deepseek-win7.host.color-mix')].current.facts;
+    return indexedScopes && visited<20;
+  }),true);
+  await colors.locator('#relational span').evaluate(node=>{node.className='selected';});
+  await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#relational')).backgroundColor==='rgb(0, 128, 128)');
+  await colors.locator('#relational span').evaluate(node=>{node.className='';});
+  await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#relational')).backgroundColor==='rgb(128, 0, 128)');
+  await colors.locator('#palette-sheet').evaluate(node=>{
+    node.sheet.insertRule('#neutral {width:100%}',node.sheet.cssRules.length);
+    node.sheet.cssRules[node.sheet.cssRules.length-1].style.setProperty('--paint','#00ff00');
+  });
+  await colors.locator('#neutral span').first().evaluate(node=>{node.className='swatch';});
+  await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#neutral span')).backgroundColor==='rgb(0, 128, 128)');
   assert.deepEqual(await colors.locator('#palette').evaluate(node=>({
     color:getComputedStyle(node).color,
     own:[...node.style].filter(name=>name.startsWith('--dsh-host-mix-')).length,

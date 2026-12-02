@@ -350,11 +350,52 @@ try{
     return {expressions,visited};
   }),{expressions:0,visited:0});
   result.rows.push({name:'literal-colors-are-transformed-without-scanning-elements'});
+  const elevation=await browser.newPage();
+  await elevation.setContent(`<style id="elevation">
+    body{--dsw-elevation-stroke-color:red}
+    body,body *{--dsw-elevation-stroke:0 0 0 0.5px var(--dsw-elevation-stroke-color);
+    --dsw-elevation-panel:var(--dsw-elevation-stroke),0 3px 8px 0 black;
+    --dsw-elevation-prominent:var(--dsw-elevation-stroke),0 4px 8px 0 black;
+    --dsw-elevation-soft:var(--dsw-elevation-stroke),0 5px 8px 0 black}
+    body[data-ds-dark-theme] .local{--dsw-elevation-stroke-color:blue}
+    .local{--dsw-elevation-stroke-color:green}
+    .surface,.surface::before{box-shadow:var(--dsw-elevation-panel)}
+    .surface::before{content:'';display:block}
+    </style><div class="local"><div id="local" class="surface"><div class="surface"></div></div></div>
+    <div id="override" class="surface" style="--dsw-elevation-stroke:0 0 0 0.5px purple"><div class="surface"></div></div>`);
+  const elevationValues=()=>elevation.evaluate(()=>[...document.querySelectorAll('.surface')].map(node=>[
+    getComputedStyle(node).boxShadow,getComputedStyle(node,'::before').boxShadow,
+    getComputedStyle(node).getPropertyValue('--dsw-elevation-stroke')]));
+  const beforeElevation=await elevationValues();
+  await elevation.evaluate(()=>document.body.dataset.dsDarkTheme='');
+  const darkElevation=await elevationValues();
+  await elevation.evaluate(()=>delete document.body.dataset.dsDarkTheme);
+  await elevation.addScriptTag({content:input.script});
+  await elevation.waitForFunction(()=>document.querySelector('#elevation').sheet.cssRules[1].selectorText.includes(':where('));
+  assert.deepEqual(await elevationValues(),beforeElevation);
+  await elevation.evaluate(()=>document.body.dataset.dsDarkTheme='');
+  assert.deepEqual(await elevationValues(),darkElevation);
+  await elevation.evaluate(()=>{
+    const plugin=document.createElement('style');plugin.id='plugin-elevation';
+    plugin.textContent='#local {--dsw-elevation-stroke:0 0 0 0.5px orange}';document.head.append(plugin);
+  });
+  await elevation.waitForFunction(()=>document.querySelector('#elevation').sheet.cssRules[1].selectorText==='body, body *');
+  const [pluginOverride,child] = await elevationValues();
+  assert.match(pluginOverride[0],/rgb\(255, 165, 0\)/);
+  assert.match(child[0],/rgb\(0, 0, 255\)/);
+  await elevation.evaluate(()=>document.querySelector('#plugin-elevation').remove());
+  await elevation.waitForFunction(()=>document.querySelector('#elevation').sheet.cssRules[1].selectorText.includes(':where('));
+  assert.deepEqual(await elevationValues(),darkElevation);
+  await elevation.evaluate(()=>window[Symbol.for('deepseek-win7.host.color-mix')].dispose());
+  assert.equal(await elevation.locator('#elevation').evaluate(node=>node.sheet.cssRules[1].selectorText),'body, body *');
+  await elevation.close();
+  result.rows.push({name:'elevation-preserves-theme-pseudo-inline-and-plugin-overrides'});
   await literals.close();
   // Native capability detection leaves the CSSOM methods and state untouched.
   const native=await browser.newPage();await native.setContent('<div></div>');
   await native.evaluate(()=>{window.previousAnchorSetter=CSSStyleDeclaration.prototype.setProperty;
-    const supports=CSS.supports.bind(CSS);CSS.supports=(...args)=>args[0]==='anchor-name: --dsh-native'||supports(...args);});
+    const supports=CSS.supports.bind(CSS);CSS.supports=(...args)=>args[0]==='anchor-name: --dsh-native'||
+      args[0]==='color'&&args[1]==='color-mix(in srgb, red, blue)'||supports(...args);});
   await native.addScriptTag({content:input.script});
   assert.equal(await native.evaluate(()=>!window.__dshAnchorCompatibility&&window.previousAnchorSetter===CSSStyleDeclaration.prototype.setProperty),true);
   const colors=await browser.newPage();

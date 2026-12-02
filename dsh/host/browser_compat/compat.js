@@ -210,15 +210,67 @@ Object.defineProperty(window, Symbol.for('deepseek-win7.host.stylesheets'), {
   value: {url: stylesheetURL, read: readStylesheet}, configurable: true,
 });
 
+// At a child that inherits the stroke color, the four derived tokens compute
+// to the same values as on its parent. Keep the original declarations at each
+// potential rebind and retain their specificity, cascade position and values.
+function scopeElevationRules(managed, externalScopes) {
+  const original = 'body, body *';
+  const prefix = '--dsw-elevation-';
+  const derived = ['stroke', 'panel', 'prominent', 'soft'].map(name => prefix + name);
+  const inline = `[style*="${prefix}"], ${String.raw`[style*="\\"]`}`;
+  const sources = new Set([inline, `:is(${inline}) > *`]);
+  const found = new Set();
+  let supported = !externalScopes && !document.adoptedStyleSheets?.length;
+  function inspect(rules) {
+    for (const rule of rules) {
+      if (rule instanceof CSSStyleRule) {
+        const {style, selectorText} = rule;
+        if ((selectorText === original || selectorText === managed.get(rule)) &&
+            style.length === derived.length &&
+            style.getPropertyValue(derived[0]).trim() === `0 0 0 0.5px var(${prefix}stroke-color)` &&
+            derived.slice(1).every(name => style.getPropertyValue(name).trim().startsWith(`var(${derived[0]}),`))) {
+          found.add(rule);
+        } else if (derived.some(name => style.getPropertyValue(name))) {
+          // A plugin can explicitly override a derived value. Preserve the
+          // original reset on every child in this case.
+          supported = false;
+        } else if (style.getPropertyValue(prefix + 'stroke-color')) {
+          if (/::|:(?:before|after|first-letter|first-line)\b|\\/.test(selectorText) ||
+              !CSS.supports(`selector(:where(${selectorText}))`)) supported = false;
+          else sources.add(selectorText);
+        }
+      } else if (rule instanceof CSSImportRule) {
+        if (rule.styleSheet) inspect(rule.styleSheet.cssRules);
+        else supported = false;
+      } else if (rule instanceof CSSGroupingRule) inspect(rule.cssRules);
+      else if (rule.cssText.includes(prefix)) supported = false;
+    }
+  }
+  for (const sheet of document.styleSheets) {
+    try {inspect(sheet.cssRules);}
+    catch {supported = false;}
+  }
+  for (const rule of managed.keys()) {
+    if (!found.has(rule) && rule.selectorText === managed.get(rule)) rule.selectorText = original;
+  }
+  const selector = `body, body :where(${[...sources].join(', ')})`;
+  managed.clear();
+  for (const rule of found) {
+    if (rule.selectorText !== (supported ? selector : original)) rule.selectorText = supported ? selector : original;
+    if (supported) managed.set(rule, rule.selectorText);
+  }
+}
+
 function installColorMix() {
   if (CSS.supports('color', 'color-mix(in srgb, red, blue)')) return {active: false, dispose() {}};
   let expressions = new Map(), active = new Map(), serial = 0, pending = false;
   const originals = new Map(), own = new WeakSet(), tokens = new Set();
-  const loadedLinks = new WeakMap();
+  const loadedLinks = new WeakMap(), elevationRules = new Map();
   const resolvedPalettes = new Map();
   const saved = new WeakMap(), mediaListeners = new Map();
   let disposed = false, pendingFrame = 0, interactionFrame = 0, watchFrame = 0;
   let stylesDirty = true, mediaDirty = true;
+  let changingElevation = false, externalScopes = false;
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
   const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, paletteResolutions: 0,
     invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
@@ -324,6 +376,9 @@ function installColorMix() {
     }
     expressions = active;
     facts.expressions = expressions.size; facts.activeStyles = originals.size;
+    changingElevation = true;
+    try {scopeElevationRules(elevationRules, externalScopes);}
+    finally {changingElevation = false;}
   }
   function release(element, name) {
     const values = saved.get(element), previous = values?.get(name);
@@ -477,26 +532,54 @@ function installColorMix() {
   const sheetPrototype = StyleSheet.prototype;
   const disabledProperty = Object.getOwnPropertyDescriptor(sheetPrototype, 'disabled');
   const restoreRuleMethods = [];
+  function observeCSSOM(owner, name, member, changed) {
+    if (!owner) return;
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+    if (!descriptor?.configurable || typeof descriptor[member] !== 'function') return;
+    const original = descriptor[member];
+    const wrapped = function (...args) {
+      const result = Reflect.apply(original, this, args);
+      if (!disposed) changed(this, args);
+      return result;
+    };
+    Object.defineProperty(owner, name, {...descriptor, [member]: wrapped});
+    restoreRuleMethods.push(() => {
+      if (Object.getOwnPropertyDescriptor(owner, name)?.[member] === wrapped) Object.defineProperty(owner, name, descriptor);
+    });
+  }
+  function changedRule(rule) {
+    while (rule?.parentRule) rule = rule.parentRule;
+    const owner = rule?.parentStyleSheet?.ownerNode;
+    if (owner?.ownerDocument === document && owner.isConnected && !own.has(owner)) invalidateStyles();
+  }
   for (const prototype of [CSSStyleSheet.prototype, window.CSSGroupingRule?.prototype]) {
-    if (!prototype) continue;
     for (const name of ['insertRule', 'deleteRule']) {
-      const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
-      if (!descriptor?.configurable) continue;
-      const original = descriptor.value;
-      const wrapped = function (...args) {
-        const result = original.apply(this, args);
-        const owner = (this.parentStyleSheet || this).ownerNode;
+      observeCSSOM(prototype, name, 'value', target => {
+        const owner = (target.parentStyleSheet || target).ownerNode;
         if (owner?.ownerDocument === document && owner.isConnected && !own.has(owner)) invalidateStyles();
-        return result;
-      };
-      Object.defineProperty(prototype, name, {...descriptor, value: wrapped});
-      restoreRuleMethods.push(() => {
-        if (Object.getOwnPropertyDescriptor(prototype, name)?.value === wrapped) {
-          Object.defineProperty(prototype, name, descriptor);
-        }
       });
     }
   }
+  observeCSSOM(CSSStyleRule.prototype, 'selectorText', 'set', rule => {
+    if (!changingElevation && rule.style.cssText.includes('--dsw-elevation-')) changedRule(rule);
+  });
+  for (const name of ['setProperty', 'removeProperty', 'cssText']) {
+    observeCSSOM(CSSStyleDeclaration.prototype, name, name === 'cssText' ? 'set' : 'value', (style, [text]) => {
+      if (style.parentRule && (name === 'cssText' || typeof text === 'string' && text.startsWith('--dsw-elevation-'))) {
+        changedRule(style.parentRule);
+      }
+    });
+  }
+  function requireOriginalScopes() {
+    if (externalScopes) return;
+    externalScopes = true;
+    invalidateStyles();
+  }
+  observeCSSOM(Element.prototype, 'attachShadow', 'value', requireOriginalScopes);
+  observeCSSOM(CSS, 'registerProperty', 'value', (_, [definition]) => {
+    if (definition?.name?.startsWith('--dsw-elevation-')) requireOriginalScopes();
+  });
+  observeCSSOM(Document.prototype, 'adoptedStyleSheets', 'set', invalidateStyles);
   function setDisabled(value) {
     const before = disabledProperty.get.call(this);
     disabledProperty.set.call(this, value);
@@ -570,6 +653,8 @@ function installColorMix() {
     for (const event of ['beforeprint', 'afterprint']) window.removeEventListener(event, schedule);
     for (const media of mediaListeners.values()) media.removeEventListener('change', schedule);
     mediaListeners.clear();
+    for (const [rule, selector] of elevationRules) if (rule.selectorText === selector) rule.selectorText = 'body, body *';
+    elevationRules.clear();
     for (const clone of originals.values()) clone.remove(); originals.clear();
     for (const element of [...scopes]) clear(element);
     expressions.clear(); active.clear(); tokens.clear(); resolvedPalettes.clear();

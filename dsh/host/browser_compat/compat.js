@@ -217,7 +217,8 @@ function installColorMix() {
   const loadedLinks = new WeakMap();
   const resolvedPalettes = new Map();
   const saved = new WeakMap(), mediaListeners = new Map();
-  let disposed = false, pendingFrame = 0, watchFrame = 0, stylesDirty = true, mediaDirty = true;
+  let disposed = false, pendingFrame = 0, interactionFrame = 0, watchFrame = 0;
+  let stylesDirty = true, mediaDirty = true;
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
   const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, paletteResolutions: 0,
     invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, disposed: false, errors: []};
@@ -438,7 +439,23 @@ function installColorMix() {
     }
     facts.maxRefreshMs = Math.max(facts.maxRefreshMs, performance.now() - started);
   }
-  function schedule() {if (!disposed && !pending) {pending = true; pendingFrame = requestAnimationFrame(refresh);}}
+  function schedule() {
+    if (disposed || pending) return;
+    cancelAnimationFrame(interactionFrame); interactionFrame = 0;
+    pending = true; pendingFrame = requestAnimationFrame(refresh);
+  }
+  function scheduleMenuRefresh() {
+    if (disposed || pending || interactionFrame || !expressions.size) return;
+    // Let the menu paint with its inherited palette. Resolve any local
+    // overrides after that first frame, without extending the wait on hover.
+    interactionFrame = requestAnimationFrame(() => {
+      interactionFrame = requestAnimationFrame(refreshMenuColors);
+    });
+  }
+  function refreshMenuColors() {
+    interactionFrame = 0;
+    refresh();
+  }
   function invalidateStyles() {stylesDirty = true; mediaDirty = true; schedule();}
   function syncMedia() {
     if (!mediaDirty) return;
@@ -493,6 +510,21 @@ function installColorMix() {
     watchFrame = requestAnimationFrame(watchDisabled);
   }
   const stylesheetNodes = 'style,link[rel~="stylesheet"],base';
+  // Shared MenuSurface markup and the model picker from the pinned bundle.
+  const menuSurfaces = '[data-menu-material="translucent"],._backing_1w4el_2[data-menu-backing],.yP-jnq_menu';
+  const menuTriggers = '[aria-haspopup="menu"],.yP-jnq_trigger';
+  function isMenuMutation(record) {
+    if (record.type === 'attributes' && !['class', 'style'].includes(record.attributeName)) return false;
+    const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+    if (element?.closest(menuSurfaces)) return true;
+    if (record.type !== 'childList' || record.target !== document.body) return false;
+    const changed = [...record.addedNodes, ...record.removedNodes];
+    return changed.length > 0 && changed.every(node => node.matches?.(menuSurfaces));
+  }
+  function onInteraction(event) {
+    if (event.target.closest?.(menuSurfaces + ',' + menuTriggers)) scheduleMenuRefresh();
+    else schedule();
+  }
   const observer = new MutationObserver(records => {
     if (records.some(record => !own.has(record.target) && (
         record.target.matches?.('style,link,base') ||
@@ -500,37 +532,40 @@ function installColorMix() {
           record.target.parentElement?.tagName === 'STYLE') ||
         (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node => !own.has(node) &&
           (node.nodeType === 1 && (node.matches(stylesheetNodes) || node.querySelector(stylesheetNodes)))))))) invalidateStyles();
-    if (records.some(record => {
-      if (own.has(record.target) || own.has(record.target.parentElement)) return false;
+    let menuChanged = false;
+    for (const record of records) {
+      if (own.has(record.target) || own.has(record.target.parentElement)) continue;
       if (record.type === 'characterData' && containerObserver && !unmeasured &&
           record.target.nodeType === Node.TEXT_NODE && record.oldValue && record.target.data) {
         const parent = record.target.parentElement;
         // Nonempty text cannot change :empty. Text still participates in
         // directionality and in the values of some form controls.
         if (parent?.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
-            !parent.closest('style,textarea,option,bdi,[dir="auto" i]')) return false;
+            !parent.closest('style,textarea,option,bdi,[dir="auto" i]')) continue;
       }
-      if (record.type === 'attributes' && record.attributeName === 'style' && written.get(record.target) === record.target.getAttribute('style')) return false;
-      if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every(node => own.has(node))) return false;
-      return true;
-    })) schedule();
+      if (record.type === 'attributes' && record.attributeName === 'style' && written.get(record.target) === record.target.getAttribute('style')) continue;
+      if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every(node => own.has(node))) continue;
+      if (!isMenuMutation(record)) {schedule(); return;}
+      menuChanged = true;
+    }
+    if (menuChanged) scheduleMenuRefresh();
   });
   observer.observe(document, {subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true,
     attributeFilter: ['class', 'style', 'dir', 'href', 'rel', 'media', 'type', 'title', 'nonce', 'disabled', 'data-theme', 'data-dsw-theme', 'data-ds-dark-theme']});
-  for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.addEventListener(event, schedule, true);
+  for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.addEventListener(event, onInteraction, true);
   window.addEventListener('resize', schedule);
   for (const event of ['beforeprint', 'afterprint']) window.addEventListener(event, schedule);
   function dispose() {
     if (disposed) return;
     disposed = true; facts.disposed = true;
-    observer.disconnect(); cancelAnimationFrame(pendingFrame); cancelAnimationFrame(watchFrame);
+    observer.disconnect(); cancelAnimationFrame(pendingFrame); cancelAnimationFrame(interactionFrame); cancelAnimationFrame(watchFrame);
     if (containerObserver) containerObserver.disconnect();
     containers.clear();
     if (Object.getOwnPropertyDescriptor(sheetPrototype, 'disabled')?.set === setDisabled) {
       Object.defineProperty(sheetPrototype, 'disabled', disabledProperty);
     }
     for (const restore of restoreRuleMethods) restore();
-    for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.removeEventListener(event, schedule, true);
+    for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.removeEventListener(event, onInteraction, true);
     window.removeEventListener('resize', schedule);
     for (const event of ['beforeprint', 'afterprint']) window.removeEventListener(event, schedule);
     for (const media of mediaListeners.values()) media.removeEventListener('change', schedule);

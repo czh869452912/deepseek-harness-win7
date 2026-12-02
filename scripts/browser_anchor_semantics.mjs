@@ -436,6 +436,33 @@ try{
   }),true);
   result.rows.push({name:'inherited-color-palette'});
   await colors.close();
+  const menuColors=await browser.newPage();
+  await menuColors.setContent(`<style>
+    body{--ink:#ff0000} body[data-ds-dark-theme]{--ink:#00ff00}
+    .mixed{background:color-mix(in srgb,var(--ink),#0000ff)}
+  </style><button aria-haspopup="menu">More</button><div class="mixed" id="reference"></div>`);
+  await menuColors.addScriptTag({content:input.script});
+  await menuColors.waitForFunction(()=>getComputedStyle(document.querySelector('#reference')).backgroundColor==='rgb(128, 0, 128)');
+  assert.deepEqual(await menuColors.evaluate(async()=>{
+    const {facts}=window[Symbol.for('deepseek-win7.host.color-mix')].current;
+    const before=facts.refreshes;
+    const menu=document.createElement('div');
+    menu.className='mixed'; menu.setAttribute('data-menu-material','translucent');
+    menu.style.setProperty('--ink','#ffffff');
+    document.body.append(menu);
+    await new Promise(done=>requestAnimationFrame(done));
+    return {scans:facts.refreshes-before,firstColor:getComputedStyle(menu).backgroundColor};
+  }),{scans:0,firstColor:'rgb(128, 0, 128)'});
+  await menuColors.waitForFunction(()=>getComputedStyle(document.querySelector('[data-menu-material]')).backgroundColor==='rgb(128, 128, 255)');
+  assert.equal(await menuColors.evaluate(async()=>{
+    document.querySelector('button').focus();
+    document.body.setAttribute('data-ds-dark-theme','');
+    await Promise.resolve();
+    await new Promise(done=>requestAnimationFrame(done));
+    return getComputedStyle(document.querySelector('#reference')).backgroundColor;
+  }),'rgb(0, 128, 128)');
+  result.rows.push({name:'menu-inherits-first-frame-and-theme-update-takes-priority'});
+  await menuColors.close();
   if(modernExecutable){
     const modern=await chromium.launch({executablePath:modernExecutable,headless:true});
     try{

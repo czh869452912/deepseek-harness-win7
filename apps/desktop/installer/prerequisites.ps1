@@ -43,25 +43,22 @@ function Test-RebootPending {
 }
 
 function Test-DllLoader {
-  if (!('Dsh.Win7DllLoader' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-namespace Dsh {
-    public static class Win7DllLoader {
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-        private static extern IntPtr GetModuleHandle(string name);
-        [DllImport("kernel32.dll", ExactSpelling = true)]
-        private static extern IntPtr GetProcAddress(IntPtr module, string name);
-        public static bool IsAvailable() {
-            IntPtr kernel = GetModuleHandle("kernel32.dll");
-            return kernel != IntPtr.Zero && GetProcAddress(kernel, "AddDllDirectory") != IntPtr.Zero;
-        }
-    }
-}
-'@
+  if (!$script:DllLoaderInterop) {
+    # PowerShell 2 can run this in-memory interop without compiling C# or
+    # resolving framework assemblies from the installer's temporary folder.
+    $name = New-Object Reflection.AssemblyName('Dsh.Win7DllLoader')
+    $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly($name, [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $type = $assembly.DefineDynamicModule($name.Name).DefineType('Dsh.Win7DllLoader', 'Public')
+    $kernel = $type.DefinePInvokeMethod('GetModuleHandleW', 'kernel32.dll', 'Public, Static, PinvokeImpl',
+      'Standard', [IntPtr], [type[]]@([string]), 'Winapi', 'Unicode')
+    $proc = $type.DefinePInvokeMethod('GetProcAddress', 'kernel32.dll', 'Public, Static, PinvokeImpl',
+      'Standard', [IntPtr], [type[]]@([IntPtr], [string]), 'Winapi', 'Ansi')
+    foreach ($method in @($kernel, $proc)) { $method.SetImplementationFlags('PreserveSig') }
+    $script:DllLoaderInterop = $type.CreateType()
   }
-  return [Dsh.Win7DllLoader]::IsAvailable()
+  $kernelModule = $script:DllLoaderInterop::GetModuleHandleW('kernel32.dll')
+  return $kernelModule -ne [IntPtr]::Zero -and
+    $script:DllLoaderInterop::GetProcAddress($kernelModule, 'AddDllDirectory') -ne [IntPtr]::Zero
 }
 
 function Get-PrerequisiteState {

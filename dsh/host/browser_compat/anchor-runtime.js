@@ -14,6 +14,19 @@
   const targets = '[style*="--dsh-compat-position-anchor"],' +
     '[style*="--dsh-model-anchor"][role="menu"],[style*="--dsh-model-anchor"][role="group"],[style*="--dsh-submenu-parent"]';
   const menuBackings = '[data-menu-backing][style*="--dsh-menu-anchor"]';
+  // The pinned MenuSurface moves its already-mounted macOS backing to the
+  // end of body in a layout effect. On other platforms this node has no box,
+  // but moving it still invalidates styles across body in Chromium 108.
+  const appendToBody = HTMLBodyElement.prototype.appendChild;
+  Object.defineProperty(HTMLBodyElement.prototype, 'appendChild', {
+    configurable: true, writable: true,
+    value: function appendChild(node) {
+      if (this === document.body && node instanceof HTMLDivElement && node.parentNode === this &&
+          node.matches('._backing_1w4el_2[data-menu-backing][aria-hidden="true"]') &&
+          document.documentElement.dataset.platform !== 'darwin') return node;
+      return Reflect.apply(appendToBody, this, arguments);
+    },
+  });
   // CSS module identities for the pinned client. Upgrade them alongside its
   // positioning contracts. Context menus keep their geometry while dismissing.
   const ordinaryMenu = ':is(._portal_70kcw_43,.BB20QW_moreMenu)[data-menu-material]';

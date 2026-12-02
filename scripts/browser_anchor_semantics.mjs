@@ -22,6 +22,28 @@ try{
       --paint:color-mix(in srgb,#ff0000 50%,#0000ff);background:var(--paint)}`;
   await page.setContent(`<style id="original">${css}</style><button id="trigger">More</button>`);
   await page.addScriptTag({content:input.script});
+  assert.deepEqual(await page.evaluate(()=>{
+    const backing=document.createElement('div');
+    backing.className='_backing_1w4el_2';
+    backing.setAttribute('data-menu-backing','');
+    backing.setAttribute('aria-hidden','true');
+    const marker=document.createElement('div');
+    document.body.append(backing,marker);
+    const returned=document.body.appendChild(backing)===backing;
+    const webSkipped=document.body.lastElementChild===marker;
+    document.documentElement.dataset.platform='darwin';
+    document.body.appendChild(backing);
+    const darwinMoved=document.body.lastElementChild===backing;
+    delete document.documentElement.dataset.platform;
+    marker.setAttribute('data-menu-backing','');
+    document.body.appendChild(marker);
+    const unknownMoved=document.body.lastElementChild===marker;
+    backing.remove();marker.remove();
+    const newNodeInserted=document.body.appendChild(backing)===backing && backing.parentNode===document.body;
+    backing.remove();
+    return {returned,webSkipped,darwinMoved,unknownMoved,newNodeInserted};
+  }),{returned:true,webSkipped:true,darwinMoved:true,unknownMoved:true,newNodeInserted:true});
+  result.rows.push({name:'skip-only-pinned-non-darwin-menu-backing-reinsert'});
   await page.evaluate(()=>document.documentElement.style.setProperty('--anchor-user','preserved','important'));
   result.version=browser.version();
   await page.evaluate(()=>{
@@ -422,12 +444,14 @@ try{
       await modernPage.evaluate(()=>{
         window.nativeStyleSetter=CSSStyleDeclaration.prototype.setProperty;
         window.nativeDisabledSetter=Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set;
+        window.nativeAppendToBody=document.body.appendChild;
       });
       await modernPage.addScriptTag({content:input.script});
       const native=await modernPage.evaluate(()=>({
         color:CSS.supports('color','color-mix(in srgb,red,blue)'),
         anchor:CSS.supports('anchor-name: --dsh-native'),
         unchanged:CSSStyleDeclaration.prototype.setProperty===window.nativeStyleSetter &&
+          document.body.appendChild===window.nativeAppendToBody &&
           Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set===window.nativeDisabledSetter &&
           !window.__dshAnchorCompatibility && !window[Symbol.for('deepseek-win7.host.color-mix')],
       }));

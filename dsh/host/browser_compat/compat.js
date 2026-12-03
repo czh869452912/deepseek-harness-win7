@@ -272,26 +272,41 @@ function scopeElevationRules(managed, externalScopes) {
 }
 
 function indexPaletteScopes(tokens, externalScopes) {
-  if (externalScopes) return '*';
+  if (externalScopes) return null;
   const sources = new Set([':root', '[style*="container" i]', escapedInlineDeclarations]);
-  for (const token of tokens) sources.add(`[style*="${token}"]`);
-  const tokenNames = [...tokens];
-  const mayDefineScope = style => style.getPropertyValue('container-type') ||
-    tokenNames.some(token => style.getPropertyValue(token));
-  let supported = true;
+  const dependencies = new Set(tokens), rules = [], definitions = new Map(), other = [];
   const readable = inspectDocumentStyles(rule => {
-    if (rule instanceof CSSStyleRule) {
-      if (!mayDefineScope(rule.style)) return;
-      const selector = rule.selectorText;
-      if (/::|:(?:before|after|first-letter|first-line)\b/.test(selector) ||
-          !CSS.supports(`selector(:is(${selector}))`)) supported = false;
-      else sources.add(selector);
-    } else if ((rule instanceof CSSKeyframesRule && Array.from(rule.cssRules).some(frame => mayDefineScope(frame.style))) ||
-               (/^@property\b/.test(rule.cssText) && tokenNames.some(token => rule.cssText.includes(token)))) {
-      supported = false;
+    if (!(rule instanceof CSSStyleRule)) {other.push(rule); return;}
+    rules.push(rule);
+    for (const name of rule.style) if (name.startsWith('--')) {
+      let values = definitions.get(name);
+      if (!values) definitions.set(name, values = []);
+      values.push(rule.style.getPropertyValue(name));
     }
   });
-  return readable && supported ? [...sources].join(', ') : '*';
+  let cacheable = readable;
+  for (const token of dependencies) for (const value of definitions.get(token) ?? []) {
+    if (/[\\]|\b(?:attr|env)\(/i.test(value)) cacheable = false;
+    for (const match of value.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) dependencies.add(match[1]);
+  }
+  for (const token of dependencies) sources.add(`[style*="${token}"]`);
+  const tokenNames = [...dependencies], selectors = new Set();
+  const mayDefineScope = style => style.getPropertyValue('container-type') ||
+    tokenNames.some(token => style.getPropertyValue(token));
+  if (!readable) return null;
+  for (const rule of rules) {
+    if (!mayDefineScope(rule.style)) continue;
+    const selector = rule.selectorText;
+    if (/::|:(?:before|after|first-letter|first-line)\b/.test(selector) ||
+        !CSS.supports(`selector(:is(${selector}))`)) return null;
+    if (/:visited\b/.test(selector)) cacheable = false;
+    sources.add(selector); selectors.add(selector);
+  }
+  for (const rule of other) if (
+    (rule instanceof CSSKeyframesRule && Array.from(rule.cssRules).some(frame => mayDefineScope(frame.style))) ||
+    (/^@property\b/.test(rule.cssText) && tokenNames.some(token => rule.cssText.includes(token)))
+  ) return null;
+  return {dependencies, selector: [...sources].join(', '), selectors: [...selectors], cacheable};
 }
 
 let externalScopes = false;
@@ -304,11 +319,12 @@ function installColorMix() {
   const saved = new WeakMap(), mediaListeners = new Map();
   let disposed = false, pendingFrame = 0, interactionFrame = 0, watchFrame = 0;
   let stylesDirty = true, mediaDirty = true;
-  let paletteSelector = '*';
+  let scopeIndex = null, paletteState = null, forceRefresh = false;
   let changingElevation = false, hasAdoptedStyles = false;
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
   const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, paletteResolutions: 0,
-    invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, indexedScopes: false, disposed: false, errors: []};
+    invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, indexedScopes: false,
+    unchangedScopes: 0, disposed: false, errors: []};
   const containers = new Map();
   let unmeasured = 0;
   const containerObserver = typeof ResizeObserver === 'function' && new ResizeObserver(entries => {
@@ -323,7 +339,7 @@ function installColorMix() {
       container.box = box;
       if (!previous) unmeasured--;
       else if (previous.inlineSize !== box.inlineSize ||
-          (container.type !== 'inline-size' && previous.blockSize !== box.blockSize)) schedule();
+          (container.type !== 'inline-size' && previous.blockSize !== box.blockSize)) scheduleFull();
     }
   });
   function trackContainer(element, type) {
@@ -414,8 +430,9 @@ function installColorMix() {
     changingElevation = true;
     try {scopeElevationRules(elevationRules, externalScopes);}
     finally {changingElevation = false;}
-    if (expressions.size) paletteSelector = indexPaletteScopes(tokens, externalScopes);
-    facts.indexedScopes = expressions.size > 0 && paletteSelector !== '*';
+    scopeIndex = expressions.size ? indexPaletteScopes(tokens, externalScopes) : null;
+    paletteState = null;
+    facts.indexedScopes = scopeIndex !== null;
   }
   function release(element, name) {
     const values = saved.get(element), previous = values?.get(name);
@@ -435,9 +452,31 @@ function installColorMix() {
     for (const name of properties.get(element) ?? []) release(element, name);
     properties.delete(element); scopes.delete(element);
   }
+  function paletteFingerprint(elements) {
+    if (!scopeIndex?.cacheable || document.querySelector(escapedInlineDeclarations)) return null;
+    const state = new Map();
+    const {selectors, dependencies} = scopeIndex;
+    for (const element of elements) {
+      let parent = element.parentElement;
+      while (parent && !state.has(parent)) parent = parent.parentElement;
+      let signature = '';
+      for (const selector of selectors) signature += element.matches(selector) ? '1' : '0';
+      for (const name of element.style ?? []) {
+        if (!dependencies.has(name) && name !== 'container' && name !== 'container-type' && name !== 'container-name') continue;
+        const value = element.style.getPropertyValue(name);
+        // An arbitrary inline alias can introduce an unindexed dependency.
+        if (/var\(|env\(|attr\(/i.test(value)) return null;
+        signature += JSON.stringify([name, value, element.style.getPropertyPriority(name)]);
+      }
+      state.set(element, {parent, signature});
+    }
+    return state;
+  }
   function refresh() {
     pending = false; pendingFrame = 0;
     if (disposed) return;
+    const mustRead = forceRefresh;
+    forceRefresh = false;
     const started = performance.now();
     const adopted = Boolean(document.adoptedStyleSheets?.length);
     if (adopted !== hasAdoptedStyles) {
@@ -454,6 +493,14 @@ function installColorMix() {
     }
     for (const element of scopes) if (!element.isConnected) clear(element);
     for (const element of containers.keys()) if (!element.isConnected) trackContainer(element, 'normal');
+    const elements = document.querySelectorAll(scopeIndex?.selector ?? '*');
+    const state = paletteFingerprint(elements), previousState = paletteState;
+    paletteState = state;
+    if (!mustRead && state && previousState?.size === state.size &&
+        [...state].every(([element, row]) => {
+          const previous = previousState.get(element);
+          return previous?.parent === row.parent && previous.signature === row.signature;
+        })) {facts.unchangedScopes++; return;}
     const elementPalettes = new Map(), palettes = new Map();
     const tokenNames = [...tokens];
     const values = new Array(tokenNames.length);
@@ -463,7 +510,7 @@ function installColorMix() {
     // declarations and query containers in normal DOM order, then use the
     // closest indexed ancestor as the parent palette through unindexed nodes.
     // Keep all style reads ahead of writes to avoid repeated recalculation.
-    for (const element of document.querySelectorAll(paletteSelector)) {
+    for (const element of elements) {
       facts.visited++;
       if (!element.style || element.tagName === 'STYLE' || element.tagName === 'SCRIPT') continue;
       const computed = getComputedStyle(element);
@@ -553,6 +600,7 @@ function installColorMix() {
     cancelAnimationFrame(interactionFrame); interactionFrame = 0;
     pending = true; pendingFrame = requestAnimationFrame(refresh);
   }
+  function scheduleFull() {forceRefresh = true; schedule();}
   function scheduleMenuRefresh() {
     if (disposed || pending || interactionFrame || !expressions.size) return;
     // Let the menu paint with its inherited palette. Resolve any local
@@ -572,8 +620,8 @@ function installColorMix() {
     const queries = new Set(['(prefers-color-scheme: dark)', '(forced-colors: active)']);
     function rules(rows) {for (const rule of rows) {if (rule.media?.mediaText) queries.add(rule.media.mediaText); if (rule.cssRules) rules(rule.cssRules);}}
     for (const sheet of document.styleSheets) {try {if (sheet.media.mediaText) queries.add(sheet.media.mediaText); rules(sheet.cssRules);} catch {}}
-    for (const [query, media] of mediaListeners) if (!queries.has(query)) {media.removeEventListener('change', schedule); mediaListeners.delete(query);}
-    for (const query of queries) if (!mediaListeners.has(query)) {const media = matchMedia(query); media.addEventListener('change', schedule); mediaListeners.set(query, media);}
+    for (const [query, media] of mediaListeners) if (!queries.has(query)) {media.removeEventListener('change', scheduleFull); mediaListeners.delete(query);}
+    for (const query of queries) if (!mediaListeners.has(query)) {const media = matchMedia(query); media.addEventListener('change', scheduleFull); mediaListeners.set(query, media);}
   }
   function watchDisabled() {
     if (disposed) return;
@@ -619,7 +667,8 @@ function installColorMix() {
   });
   for (const name of ['setProperty', 'removeProperty', 'cssText']) {
     observeCSSOM(CSSStyleDeclaration.prototype, name, name === 'cssText' ? 'set' : 'value', (style, [text]) => {
-      if (style.parentRule && (name === 'cssText' || tokens.has(text) || text === 'container' || text === 'container-type' ||
+      if (style.parentRule && (name === 'cssText' || tokens.has(text) || scopeIndex?.dependencies.has(text) ||
+          text === 'container' || text === 'container-type' || text === 'container-name' ||
           typeof text === 'string' && text.startsWith('--dsw-elevation-'))) {
         changedRule(style.parentRule);
       }
@@ -689,8 +738,8 @@ function installColorMix() {
   observer.observe(document, {subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true,
     attributeFilter: ['class', 'style', 'dir', 'href', 'rel', 'media', 'type', 'title', 'nonce', 'disabled', 'data-theme', 'data-dsw-theme', 'data-ds-dark-theme']});
   for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.addEventListener(event, onInteraction, true);
-  window.addEventListener('resize', schedule);
-  for (const event of ['beforeprint', 'afterprint']) window.addEventListener(event, schedule);
+  window.addEventListener('resize', scheduleFull);
+  for (const event of ['beforeprint', 'afterprint']) window.addEventListener(event, scheduleFull);
   function dispose() {
     if (disposed) return;
     disposed = true; facts.disposed = true;
@@ -702,9 +751,9 @@ function installColorMix() {
     }
     for (const restore of restoreRuleMethods) restore();
     for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.removeEventListener(event, onInteraction, true);
-    window.removeEventListener('resize', schedule);
-    for (const event of ['beforeprint', 'afterprint']) window.removeEventListener(event, schedule);
-    for (const media of mediaListeners.values()) media.removeEventListener('change', schedule);
+    window.removeEventListener('resize', scheduleFull);
+    for (const event of ['beforeprint', 'afterprint']) window.removeEventListener(event, scheduleFull);
+    for (const media of mediaListeners.values()) media.removeEventListener('change', scheduleFull);
     mediaListeners.clear();
     for (const [rule, selector] of elevationRules) if (rule.selectorText === selector) rule.selectorText = 'body, body *';
     elevationRules.clear();

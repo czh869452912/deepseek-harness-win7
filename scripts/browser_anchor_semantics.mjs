@@ -426,9 +426,10 @@ try{
     #flex{display:flex;width:240px}
     #measure{flex:1;container-type:inline-size}
     @container (min-width:140px){#sized{--paint:#00ff00}}
-  </style><section id="local"><div id="palette" class="swatch"><span class="swatch">text</span></div></section>
+  </style><style id="alias-sheet">#alias{--paint:var(--indirect);--indirect:#ff0000}</style>
+    <section id="local"><div id="palette" class="swatch"><span class="swatch">text</span></div></section>
     <div id="minified"></div><div id="empty" class="swatch">full</div><div id="relational" class="swatch"><span></span></div>
-    <div id="neutral">${'<span>history</span>'.repeat(250)}</div>
+    <div id="alias" class="swatch"></div><div id="neutral">${'<span>history</span>'.repeat(250)}</div>
     <div id="flex"><span>short</span><section id="measure"><div id="sized" class="swatch">sized</div></section></div>`);
   await colors.evaluate(()=>{
     window.originalDisabledSetter=Object.getOwnPropertyDescriptor(StyleSheet.prototype,'disabled').set;
@@ -457,6 +458,11 @@ try{
   await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#relational')).backgroundColor==='rgb(0, 128, 128)');
   await colors.locator('#relational span').evaluate(node=>{node.className='';});
   await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#relational')).backgroundColor==='rgb(128, 0, 128)');
+  await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#alias')).backgroundColor==='rgb(128, 0, 128)');
+  await colors.locator('#alias-sheet').evaluate(node=>{
+    node.sheet.cssRules[0].style.setProperty('--indirect','#00ff00');
+  });
+  await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#alias')).backgroundColor==='rgb(0, 128, 128)');
   await colors.locator('#palette-sheet').evaluate(node=>{
     node.sheet.insertRule('#neutral {width:100%}',node.sheet.cssRules.length);
     node.sheet.cssRules[node.sheet.cssRules.length-1].style.setProperty('--paint','#00ff00');
@@ -482,6 +488,13 @@ try{
   });
   assert.deepEqual(await work(),initialWork,'Unchanged styles and palettes must be reused across frames');
   assert.equal(await refreshes(),initialRefreshes,'Ordinary text edits must not scan the document');
+  assert.equal(await colors.evaluate(async()=>{
+    const {facts}=window[Symbol.for('deepseek-win7.host.color-mix')].current;
+    const {unchangedScopes,visited}=facts;
+    document.querySelector('#neutral').append(document.createElement('span'));
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    return facts.unchangedScopes>unchangedScopes && facts.visited===visited;
+  }),true,'Adding neutral markup must skip computed palette reads');
   await colors.locator('#empty').evaluate(node=>{node.firstChild.data='';});
   await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#empty')).backgroundColor==='rgb(0, 128, 128)');
   await colors.locator('#flex span').evaluate(node=>{node.firstChild.data='A considerably longer piece of text';});

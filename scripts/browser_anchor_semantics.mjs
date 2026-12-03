@@ -24,9 +24,10 @@ try{
   await page.addScriptTag({content:input.script});
   assert.deepEqual(await page.evaluate(()=>{
     const backing=document.createElement('div');
-    backing.className='_backing_1w4el_2';
+    backing.className='rebuilt-backing';
     backing.setAttribute('data-menu-backing','');
     backing.setAttribute('aria-hidden','true');
+    backing.style.cssText='--dsh-menu-anchor:--dsh-menu-test;--dsh-menu-enter:40ms;--dsh-menu-dismiss:80ms';
     const marker=document.createElement('div');
     document.body.append(backing,marker);
     const returned=document.body.appendChild(backing)===backing;
@@ -43,7 +44,7 @@ try{
     backing.remove();
     return {returned,webSkipped,darwinMoved,unknownMoved,newNodeInserted};
   }),{returned:true,webSkipped:true,darwinMoved:true,unknownMoved:true,newNodeInserted:true});
-  result.rows.push({name:'skip-only-pinned-non-darwin-menu-backing-reinsert'});
+  result.rows.push({name:'skip-shared-non-darwin-menu-backing-reinsert'});
   await page.evaluate(()=>document.documentElement.style.setProperty('--anchor-user','preserved','important'));
   result.version=browser.version();
   await page.evaluate(()=>{
@@ -209,6 +210,7 @@ try{
     menu.className='BB20QW_moreMenu';
     menu.setAttribute('role','menu');
     menu.dataset.menuMaterial='translucent';
+    menu.style.setProperty('--dsh-menu-anchor','--dsh-menu-first');
     menu.dataset.anchorSide='bottom';
     menu.dataset.anchorAlign='start';
     menu.style.positionAnchor='--sidebar-test';
@@ -256,6 +258,7 @@ try{
     menu.className='_portal_70kcw_43';
     menu.setAttribute('role','menu');
     menu.dataset.menuMaterial='translucent';
+    menu.style.setProperty('--dsh-menu-anchor','--dsh-menu-second');
     menu.dataset.anchorSide='top';
     menu.dataset.anchorAlign='end';
     menu.style.positionAnchor='--second-menu';
@@ -298,15 +301,16 @@ try{
   const localPopups=await browser.newPage({viewport:{width:800,height:600}});
   await localPopups.setContent('<style>' +
     '.fixture{position:fixed;box-sizing:border-box;width:160px;height:76px}' +
-    '#trigger,.yP-jnq_trigger{position:fixed;left:650px;top:400px;width:42px;height:30px}' +
+    '#trigger,#model-trigger{position:fixed;left:650px;top:400px;width:42px;height:30px}' +
     '#parentAnchor{position:absolute;inset:0}</style>');
   await localPopups.addScriptTag({content:input.script});
   await localPopups.evaluate(()=>{
     const anchor=document.createElement('button');
     anchor.id='trigger';anchor.style.anchorName='--root';
     const parent=document.createElement('div');
-    parent.className='fixture _portal_70kcw_43';
+    parent.className='fixture rebuilt-parent';
     parent.dataset.menuMaterial='translucent';
+    parent.style.setProperty('--dsh-menu-anchor','--dsh-menu-parent');
     parent.dataset.anchorSide='bottom';
     parent.dataset.anchorAlign='end';
     parent.style.positionAnchor='--root';
@@ -315,28 +319,30 @@ try{
     parentAnchor.id='parentAnchor';parentAnchor.style.anchorName='--dsh-submenu-parent-fixture';
     parent.append(parentAnchor);
     const submenu=document.createElement('div');
-    submenu.className='fixture _submenu_70kcw_8';
+    submenu.className='fixture rebuilt-child';
     submenu.dataset.menuMaterial='translucent';submenu.dataset.submenuLayout='side';
-    submenu.style.cssText='width:140px;--dsh-submenu-parent:--dsh-submenu-parent-fixture;--dsh-submenu-row-offset:20px;--dsh-submenu-height:76px';
+    submenu.setAttribute('role','menu');
+    submenu.style.cssText='width:140px;--dsh-menu-anchor:--dsh-menu-child;--dsh-submenu-parent:--dsh-submenu-parent-fixture;--dsh-submenu-row-offset:20px;--dsh-submenu-height:76px';
     const modelAnchor=document.createElement('button');
-    modelAnchor.className='yP-jnq_trigger';
-    modelAnchor.style.setProperty('--dsh-model-anchor','--model');
+    modelAnchor.id='model-trigger';modelAnchor.setAttribute('aria-haspopup','menu');modelAnchor.setAttribute('aria-controls','model-menu');
+    modelAnchor.style.setProperty('--dsh-model-anchor','--dsh-model-fixture');
     const model=document.createElement('div');
-    model.className='fixture yP-jnq_menu';model.setAttribute('role','group');
-    model.style.setProperty('--dsh-model-anchor','--model');
+    model.className='fixture rebuilt-model';model.id='model-menu';model.setAttribute('role','group');
+    model.dataset.menuMaterial='translucent';
+    model.style.cssText='--dsh-menu-anchor:--dsh-menu-model;--dsh-model-anchor:--dsh-model-fixture';
     document.body.append(anchor,parent,submenu,modelAnchor,model);
   });
   await localPopups.waitForFunction(()=>{
     const state=window.__dshAnchorCompatibility;
-    const parent=document.querySelector('._portal_70kcw_43').getBoundingClientRect();
-    const child=document.querySelector('._submenu_70kcw_8').getBoundingClientRect();
-    const model=document.querySelector('.yP-jnq_menu').getBoundingClientRect();
+    const parent=document.querySelector('.rebuilt-parent').getBoundingClientRect();
+    const child=document.querySelector('.rebuilt-child').getBoundingClientRect();
+    const model=document.querySelector('#model-menu').getBoundingClientRect();
     return state.localTarget && !state.checks && parent.x===532 && parent.y===434 &&
       child.x===388 && child.y===454 && model.x===532 && model.y===316;
   });
-  await localPopups.locator('._submenu_70kcw_8').evaluate(node=>{node.dataset.submenuLayout='page';});
+  await localPopups.locator('.rebuilt-child').evaluate(node=>{node.dataset.submenuLayout='page';});
   await localPopups.waitForFunction(()=>{
-    const rect=document.querySelector('._submenu_70kcw_8').getBoundingClientRect();
+    const rect=document.querySelector('.rebuilt-child').getBoundingClientRect();
     return rect.x===532 && rect.y===434 && rect.width===160;
   });
   result.rows.push({name:'local-model-menu-and-nested-menu-placement'});

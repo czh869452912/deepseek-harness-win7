@@ -646,9 +646,9 @@ function installColorMix() {
     watchFrame = requestAnimationFrame(watchDisabled);
   }
   const stylesheetNodes = 'style,link[rel~="stylesheet"],base';
-  // Shared MenuSurface markup and the model picker from the pinned bundle.
-  const menuSurfaces = '[data-menu-material="translucent"],._backing_1w4el_2[data-menu-backing],.yP-jnq_menu';
-  const menuTriggers = '[aria-haspopup="menu"],.yP-jnq_trigger';
+  // Shared MenuSurface markup, including the model picker.
+  const menuSurfaces = '[data-menu-material="translucent"],[data-menu-backing][aria-hidden="true"][style*="--dsh-menu-anchor"]';
+  const menuTriggers = '[aria-haspopup="menu"]';
   function isMenuMutation(record) {
     if (record.type === 'attributes' && !['class', 'style'].includes(record.attributeName)) return false;
     const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;

@@ -271,10 +271,19 @@
       const style = getComputedStyle(menu);
       const contextual = menu.hasAttribute('data-context-menu') || menu.hasAttribute('data-contextual');
       const inset = contextual ? '' : get.call(style, '--dsh-frame-overlay-top').trim();
-      if (style.position !== 'fixed' || style.direction !== 'ltr' ||
-          (inset !== '' && !/^-?\d+(?:\.\d+)?px$/.test(inset))) return false;
+      if (style.position !== 'fixed' || style.direction !== 'ltr') return false;
+      let top = 0;
+      if (/^-?\d+(?:\.\d+)?px$/.test(inset)) top = parseFloat(inset);
+      else if (inset) {
+        // The desktop frame combines its title bar and gutter using calc().
+        // Resolve absolute lengths only, leaving viewport-dependent values
+        // to the vendor path that handles their full CSS geometry.
+        try {top = CSSNumericValue.parse(inset).to('px').value;}
+        catch {return false;}
+      }
+      if (!Number.isFinite(top)) return false;
       const {width, height} = menu.getBoundingClientRect();
-      const rect = anchor.getBoundingClientRect(), top = parseFloat(inset) || 0;
+      const rect = anchor.getBoundingClientRect();
       const layout = menu.dataset.submenuLayout;
       const matchWidth = menu.hasAttribute('data-match-anchor-width') || child && layout === 'page';
       const minimum = matchWidth ? Math.min(rect.width, Math.max(0, viewport.width - 24)) : null;

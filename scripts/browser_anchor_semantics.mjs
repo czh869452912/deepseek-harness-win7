@@ -225,6 +225,16 @@ try{
     },[x,y]);
   }
   await checkSidebar(20,84);
+  await sidebar.locator('.BB20QW_moreMenu').evaluate(menu=>{
+    menu.style.setProperty('--dsh-frame-overlay-top','calc(40px + 60px)');
+  });
+  await sidebar.evaluate(()=>window.dispatchEvent(new Event('resize')));
+  await checkSidebar(20,100);
+  await sidebar.locator('.BB20QW_moreMenu').evaluate(menu=>{
+    menu.style.removeProperty('--dsh-frame-overlay-top');
+  });
+  await sidebar.evaluate(()=>window.dispatchEvent(new Event('resize')));
+  await checkSidebar(20,84);
   await sidebar.evaluate(()=>{
     const anchor=document.querySelector('#more');
     const scroller=document.createElement('div');

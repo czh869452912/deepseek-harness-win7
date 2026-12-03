@@ -1659,14 +1659,15 @@ def main(argv=None):
                 observed108 = subprocess.run([node, str(ROOT / 'scripts/portable_browser_oracle.mjs'),
                     '--python', str(portable / 'python.exe'), '--workspace', str(workspace),
                     '--environment', str(env_file), '--browser', identity108['binary'],
-                    '--archive', str(archive), '--output', str(browser108_report)] + notice_args, cwd=str(workspace),
+                    '--archive', str(archive), '--output', str(browser108_report), '--anchor-menu', 'true'] + notice_args, cwd=str(workspace),
                     capture_output=True, encoding='utf-8', errors='replace', timeout=120)
                 output.with_suffix('.browser108.log').write_text(observed108.stdout + '\nSTDERR:\n' + observed108.stderr, encoding='utf-8')
                 report['browser108'] = json.loads(browser108_report.read_text(encoding='utf-8')) if browser108_report.is_file() else {}
                 if observed108.returncode:
                     raise RuntimeError('Extracted Chromium 108 journey failed; see ' + str(browser108_report))
                 validate_observation(report['browser108'], archive, report['runtime']['identity']['browserCompatibilitySha256'],
-                    report.get('browser108NoticeInput'), report.get('browser'), browser_report if args.browser else None)
+                    report.get('browser108NoticeInput'), report.get('browser'), browser_report if args.browser else None,
+                    require_anchor_menu=True)
                 report['browser108InputSha256'] = identity108['input_sha256']
                 report['browser108ProfileJourneys'] = {}
                 for preset in ('minimal', 'standard', 'cordis'):

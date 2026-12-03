@@ -99,7 +99,8 @@ def validate_input(binary):
                 input_sha256=digest(ROOT / 'scripts/browser108-input.json'))
 
 
-def validate_observation(report, archive, adapter_sha256, expected_notice=None, prior_report=None, prior_path=None, notice_config=None):
+def validate_observation(report, archive, adapter_sha256, expected_notice=None, prior_report=None, prior_path=None,
+                         notice_config=None, require_anchor_menu=False):
     pin = pinned_input()
     before, after = report.get('capabilitiesBefore', {}), report.get('capabilitiesAfter', {})
     expected_steps = list(PORTABLE_STEPS)
@@ -135,6 +136,13 @@ def validate_observation(report, archive, adapter_sha256, expected_notice=None, 
             after.get('abortSignalAny') != 'function' or after.get('promiseWithResolvers') != 'function' or
             after.get('abortSignalTimeout') != 'function'):
         raise ValueError('ZIP-bound Chromium 108 observation is incomplete or changed')
+    if require_anchor_menu:
+        menus = report.get('anchorMenus', {})
+        expected = dict(local=True, vendorActive=False, aligned=True, focused=True, restoredFocus=True)
+        for kind in ('ordinary', 'model'):
+            menu = menus.get(kind, {})
+            if any(menu.get(key) is not value for key, value in expected.items()):
+                raise ValueError('Original {} menu did not pass local Anchor and focus checks'.format(kind))
 
 
 def validate_profile_journeys(reports, archive, adapter_sha256, root, check_files=True):

@@ -171,6 +171,7 @@ def browser_journeys(portable, workspace, output, env, node, browser, browser108
                    '--output', str(result), '--archive', str(archive), '--architecture', architecture]
         command += ['--notice-version', CURRENT_NOTICE['version'], '--notice-title', 'Preview Notice', '--current-onboarding', 'true']
         command += ['--notice-relative-path', CURRENT_NOTICE['relative_path']]
+        if name == 'browser108': command += ['--anchor-menu', 'true']
         if notice: command += ['--notice-input', str(output / 'browser108-notice-input.json')]
         execute(command, workspace, output, name, dict(os.environ), 150)
         rows[name] = json.loads(result.read_text(encoding='utf-8'))
@@ -183,7 +184,8 @@ def browser_journeys(portable, workspace, output, env, node, browser, browser108
             notice = prepare_notice_input(workspace, result, rows[name], notice_config=CURRENT_NOTICE)
             (output / 'browser108-notice-input.json').write_text(json.dumps(notice, indent=2), encoding='utf-8')
     validate_observation(rows['browser108'], archive, runtime['identity']['browserCompatibilitySha256'],
-                         notice, rows['browser'], output / 'browser.json', notice_config=CURRENT_NOTICE)
+                         notice, rows['browser'], output / 'browser.json', notice_config=CURRENT_NOTICE,
+                         require_anchor_menu=True)
     rows['browser108_input'] = identity108
     return rows
 

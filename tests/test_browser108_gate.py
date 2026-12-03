@@ -41,6 +41,16 @@ def test_zip_bound_browser_uses_runtime_composed_adapter_and_rejects_fragment(tm
         gate.validate_observation(report, archive, actual)
 
 
+def test_current_browser_gate_requires_both_original_menus_on_local_anchor_path(tmp_path):
+    report, archive = valid(tmp_path)
+    menu = dict(local=True, vendorActive=False, aligned=True, focused=True, restoredFocus=True)
+    report['anchorMenus'] = dict(ordinary=menu, model={**menu, 'vendorActive': True})
+    with pytest.raises(ValueError, match='model menu'):
+        gate.validate_observation(report, archive, 'adapter', require_anchor_menu=True)
+    report['anchorMenus']['model'] = menu
+    gate.validate_observation(report, archive, 'adapter', require_anchor_menu=True)
+
+
 @pytest.mark.parametrize('damage', ['absent', 'version', 'revision', 'binary', 'ua', 'adapter', 'zip',
                                   'exception', 'console', 'late', 'already-patched', 'timeout', 'host', 'missing-step'])
 def test_zip_bound_observer_rejects_damage_after_valid_baseline(tmp_path, damage):

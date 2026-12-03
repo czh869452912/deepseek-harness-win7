@@ -199,6 +199,41 @@ try {
   await until(() => cdp.evaluate(`Array.from(document.querySelectorAll('[role="treeitem"][aria-selected="true"]')).some(e=>e.textContent.includes(${JSON.stringify(boot.session)}))`), 'Session selected');
   assert.ok(report.sessionRequests.length > 0, 'original browser selected the persisted identity over Session Remote');
   report.steps.push('original-sidebar-selects-cold-persisted-session');
+  if (options['anchor-menu'] === 'true') {
+    const triggers = {
+      ordinary: ':is(nav[aria-label="Global panels"],nav[aria-label="全局面板"]) button[aria-haspopup="menu"]',
+      model: 'button[aria-haspopup="menu"][style*="--dsh-model-anchor"]',
+    };
+    report.anchorMenus = {};
+    for (const [kind, trigger] of Object.entries(triggers)) {
+      await click(trigger);
+      const menuSelector = `[data-dsh-menu-position="${kind}"]`;
+      const observation = await until(() => cdp.evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(trigger)});
+        const menu = document.querySelector(${JSON.stringify(menuSelector)});
+        if (button?.getAttribute('aria-expanded') !== 'true' || !menu) return false;
+        const active = document.activeElement;
+        const focused = menu.contains(active) || (${kind === 'model'} && active === button);
+        if (!focused) return false;
+        const state = window.__dshAnchorCompatibility;
+        const {left, top, right, bottom, width, height} = menu.getBoundingClientRect();
+        if (left < 0 || top < 0 || right > innerWidth || bottom > innerHeight || !width || !height) return false;
+        const buttonRect = button.getBoundingClientRect();
+        const aligned = ${kind === 'model'} ? Math.abs(bottom - buttonRect.top + 8) <= 2 :
+          Math.abs(left - buttonRect.left) <= 48;
+        return {local:state.localTarget, vendorActive:state.active, aligned, focused};
+      })()`), `original ${kind} menu on the local Anchor path`);
+      assert.deepEqual(observation, {local:true, vendorActive:false, aligned:true, focused:true});
+      for (const type of ['keyDown', 'keyUp']) {
+        await cdp.call('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+      }
+      observation.restoredFocus = await until(() => cdp.evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(trigger)});
+        return button?.getAttribute('aria-expanded') === 'false' && button === document.activeElement;
+      })()`), `${kind} menu focus restored`);
+      report.anchorMenus[kind] = observation;
+    }
+  }
   await until(() => count('[data-portable-panel]'), 'installed Client activation');
   await click('[data-portable-call]');
   const actual = await until(() => cdp.evaluate('document.querySelector("[data-portable-result]")?.textContent !== "ready" && document.querySelector("[data-portable-result]")?.textContent'), 'Python Host round trip');

@@ -556,6 +556,45 @@ try{
   },originalSize);
   result.rows.push({name:'measured-history-scroll-jump-and-resize'});
   await history.close();
+  const conversation=await browser.newPage();
+  await conversation.setContent(`<style id="conversation-rules">
+    .conversation:has([data-conversation-composer-overlay]) .composer{padding:12px}
+    .conversation[data-active] .composer{padding:16px}
+    [data-conversation-scroll]:has(.chat){overscroll-behavior-y:none}
+    [data-conversation-scroll]:has(.chat[data-chat-following-tail]){overflow-anchor:none}
+    [data-conversation-scroll]:has(.unrelated){color:rgb(20,30,40)}
+  </style><section class="conversation" data-active>
+    <div data-conversation-scroll><main class="chat" data-chat-following-tail><div data-chat-flow></div></main></div>
+    <div class="composer" data-conversation-composer-overlay></div>
+  </section>`);
+  await conversation.addScriptTag({content:input.script});
+  const readConversation=()=>conversation.evaluate(()=>{
+    const scroll=getComputedStyle(document.querySelector('[data-conversation-scroll]'));
+    const composer=getComputedStyle(document.querySelector('.composer'));
+    return [scroll.overscrollBehaviorY,scroll.overflowAnchor,composer.paddingTop];
+  });
+  assert.deepEqual(await readConversation(),['none','none','16px']);
+  assert.equal(await conversation.locator('#conversation-rules').evaluate(style=>
+    [...style.sheet.cssRules].filter(rule=>rule.selectorText.includes(':has(')).length),1);
+  await conversation.evaluate(()=>{
+    document.querySelector('.conversation').removeAttribute('data-active');
+    document.querySelector('.chat').removeAttribute('data-chat-following-tail');
+  });
+  assert.deepEqual(await readConversation(),['none','auto','12px']);
+  await conversation.evaluate(()=>{
+    document.querySelector('.composer').removeAttribute('data-conversation-composer-overlay');
+    document.querySelector('.chat').remove();
+  });
+  assert.deepEqual(await readConversation(),['auto','auto','0px']);
+  await conversation.evaluate(()=>{
+    const chat=document.createElement('main');
+    chat.className='chat';
+    chat.setAttribute('data-chat-following-tail','');
+    document.querySelector('[data-conversation-scroll]').append(chat);
+  });
+  assert.deepEqual(await readConversation(),['none','none','0px']);
+  result.rows.push({name:'localized-conversation-predicates'});
+  await conversation.close();
   const menuColors=await browser.newPage();
   await menuColors.setContent(`<style>
     body{--ink:#ff0000} body[data-ds-dark-theme]{--ink:#00ff00}

@@ -798,6 +798,77 @@ manager.install();
   const row = `${flow} > ${seat}`;
   const eligible = `${row}:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden])`;
   const richContent = '.md-table-wide,img,svg[data-mermaid],video,iframe,canvas,[contenteditable],[data-menu-material]';
+  const overlay = 'data-conversation-composer-overlay';
+  const following = 'data-chat-following-tail';
+  // Mirror three stable conversation states so old Blink does not walk
+  // the editor and transcript subtrees to invalidate ancestor :has() rules.
+  const predicates = [
+    {pattern: /(\.[\w-]+):has\(\[data-conversation-composer-overlay\]\)/g,
+      attribute: 'data-dsh-host-composer-overlay', source: `[${overlay}]`, bindings: new Map()},
+    {pattern: /(\[data-conversation-scroll\]):has\((\.[\w-]+)\)/g,
+      property: 'overscroll-behavior-y', attribute: 'data-dsh-host-chat-scroll', bindings: new Map()},
+    {pattern: /(\[data-conversation-scroll\]):has\((\.[\w-]+\[data-chat-following-tail\])\)/g,
+      property: 'overflow-anchor', attribute: 'data-dsh-host-chat-tail', source: `[${following}]`, bindings: new Map(), double: true},
+  ];
+  const localized = new Map();
+  function syncPredicate(predicate) {
+    const next = new Set();
+    for (const [target, sources] of predicate.bindings) {
+      for (const element of document.querySelectorAll(target)) {
+        if ([...sources].some(source => element.querySelector(source))) next.add(element);
+      }
+    }
+    for (const element of predicate.marked ?? []) if (!next.has(element)) element.removeAttribute(predicate.attribute);
+    for (const element of next) if (!predicate.marked?.has(element)) element.setAttribute(predicate.attribute, '');
+    predicate.marked = next;
+  }
+  function localize(sheet) {
+    const rules = sheet?.cssRules;
+    if (!rules) return;
+    let changed = false;
+    function visit(list) {
+      for (const rule of list) {
+        if (rule instanceof CSSGroupingRule) {visit(rule.cssRules); continue;}
+        const original = rule.selectorText;
+        if (!original?.includes(':has(')) continue;
+        let selector = original;
+        for (const predicate of predicates) {
+          if (predicate.property && rule.style.getPropertyValue(predicate.property).trim() !== 'none') continue;
+          selector = selector.replace(predicate.pattern, (_, target, source) => {
+            let sources = predicate.bindings.get(target);
+            if (!sources) predicate.bindings.set(target, sources = new Set());
+            sources.add(typeof source === 'string' ? source : predicate.source);
+            const marker = `[${predicate.attribute}]`;
+            return target + (predicate.double ? marker + marker : marker);
+          });
+        }
+        if (selector !== original) {
+          localized.set(rule, [original, selector, sheet]);
+          rule.selectorText = selector;
+          changed = true;
+        }
+      }
+    }
+    visit(rules);
+    return changed;
+  }
+  function localizeNode(node) {
+    if (!(node instanceof Element) || !node.sheet) return;
+    try {
+      if (localize(node.sheet)) for (const predicate of predicates) syncPredicate(predicate);
+    }
+    catch (error) {if (error.name !== 'SecurityError') throw error;}
+  }
+  function localizeLoaded(event) {
+    if (event.target instanceof HTMLLinkElement) localizeNode(event.target);
+  }
+  function affectsPredicate(node, predicate) {
+    for (const [target, sources] of predicate.bindings) {
+      if (node.matches(target) || node.querySelector(target)) return true;
+      for (const source of sources) if (node.matches(source) || node.querySelector(source)) return true;
+    }
+    return false;
+  }
   const sheet = document.createElement('style');
   sheet.textContent = `@media screen {
     [${measuredAttribute}]:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden],:hover,:focus-within) {
@@ -863,7 +934,16 @@ manager.install();
     schedule();
   }
   const changes = new MutationObserver(records => {
-    for (const {target, addedNodes, removedNodes} of records) {
+    const changedPredicates = new Set();
+    for (const {target, addedNodes, removedNodes, attributeName} of records) {
+      const nodes = [...addedNodes, ...removedNodes].filter(node => node.nodeType === 1);
+      for (const predicate of predicates) {
+        if ((attributeName && predicate.source === `[${attributeName}]`) ||
+            nodes.some(node => affectsPredicate(node, predicate))) changedPredicates.add(predicate);
+      }
+      if (target.nodeType === 1) localizeNode(target);
+      else if (target.parentElement?.tagName === 'STYLE') localizeNode(target.parentElement);
+      for (const node of addedNodes) localizeNode(node);
       if ([...addedNodes, ...removedNodes].some(node => node.nodeType === 1 &&
           (node.matches(scrollSelector) || node.querySelector(scrollSelector)))) syncScrollports();
       const element = target.nodeType === 1 ? target : target.parentElement;
@@ -872,6 +952,10 @@ manager.install();
       const updated = element.closest(seat);
       if (updated && sized.has(updated)) {release(updated); schedule();}
     }
+    for (const predicate of changedPredicates) syncPredicate(predicate);
+    if (changedPredicates.size) for (const [rule, [, , sheet]] of localized) {
+      if (sheet.ownerNode && !sheet.ownerNode.isConnected) localized.delete(rule);
+    }
   });
   function fontsChanged() {
     for (const element of sized) release(element);
@@ -879,8 +963,10 @@ manager.install();
   }
   function start() {
     document.head.append(sheet);
-    changes.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['contenteditable', 'data-menu-material', 'data-mermaid']});
+    for (const node of document.querySelectorAll('style,link[rel~="stylesheet"]')) localizeNode(node);
+    changes.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['contenteditable', 'data-menu-material', 'data-mermaid', overlay, following]});
+    document.addEventListener('load', localizeLoaded, true);
     document.fonts.addEventListener('loadingdone', fontsChanged);
     syncScrollports();
   }
@@ -889,11 +975,19 @@ manager.install();
   window.addEventListener('pagehide', () => {
     changes.disconnect();
     sizes.disconnect();
+    document.removeEventListener('load', localizeLoaded, true);
     document.fonts.removeEventListener('loadingdone', fontsChanged);
     cancelAnimationFrame(pending);
     pending = 0;
     for (const element of sized) release(element);
     scrollports.clear();
+    for (const [rule, [original, selector]] of localized) if (rule.selectorText === selector) rule.selectorText = original;
+    localized.clear();
+    for (const predicate of predicates) {
+      for (const element of predicate.marked ?? []) element.removeAttribute(predicate.attribute);
+      predicate.marked = undefined;
+      predicate.bindings.clear();
+    }
     sheet.remove();
   });
   window.addEventListener('pageshow', event => {if (event.persisted) start();});

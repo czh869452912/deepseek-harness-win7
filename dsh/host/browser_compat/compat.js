@@ -788,6 +788,7 @@ manager.install();
       !CSS.supports('contain-intrinsic-block-size', 'auto 1px')) return;
 
   const marker = '--dsh-host-history-block-size';
+  const measuredAttribute = 'data-dsh-host-history-sized';
   const scrollSelector = '[data-conversation-scroll]';
   const flow = ':is([data-chat-flow], [data-slot="conversation.chat.flow"])';
   // These seats carry the upstream chat flow identities. Process groups and
@@ -795,11 +796,11 @@ manager.install();
   const seat = `[data-chat-flow-key][data-chat-turn]:is([data-chat-flow-kind="user"],
     [data-chat-group-part="response"],[data-chat-flow-kind="turn-process"],[data-chat-flow-kind="turn-tail"])`;
   const row = `${flow} > ${seat}`;
-  const eligible = `${row}:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden],
-      :has(img,svg[data-mermaid],video,iframe,canvas,[contenteditable],[data-menu-material]))`;
+  const eligible = `${row}:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden])`;
+  const richContent = '.md-table-wide,img,svg[data-mermaid],video,iframe,canvas,[contenteditable],[data-menu-material]';
   const sheet = document.createElement('style');
   sheet.textContent = `@media screen {
-    ${scrollSelector} ${eligible}[style*="${marker}"]:not(:hover,:focus-within) {
+    [${measuredAttribute}]:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden],:hover,:focus-within) {
       content-visibility: auto;
       contain-intrinsic-block-size: auto var(${marker});
     }
@@ -811,11 +812,11 @@ manager.install();
   let pending = 0;
   function measure() {
     pending = 0;
-    for (const element of sized) if (!element.isConnected) release(element);
+    for (const element of sized) if (!element.closest(scrollSelector) || !element.matches(row)) release(element);
     const measured = [];
     for (const port of scrollports.keys()) {
       for (const element of port.querySelectorAll(eligible)) {
-        if (sized.has(element)) continue;
+        if (sized.has(element) || element.querySelector(richContent)) continue;
         const style = getComputedStyle(element);
         let height = parseFloat(style.blockSize);
         if (style.boxSizing === 'border-box') {
@@ -827,6 +828,7 @@ manager.install();
     }
     for (const [element, height] of measured) {
       element.style.setProperty(marker, height + 'px');
+      element.setAttribute(measuredAttribute, '');
       sized.add(element);
     }
   }
@@ -834,7 +836,9 @@ manager.install();
     if (!pending) pending = requestAnimationFrame(measure);
   }
   function release(element) {
-    if (sized.delete(element)) element.style.removeProperty(marker);
+    if (!sized.delete(element)) return;
+    element.removeAttribute(measuredAttribute);
+    element.style.removeProperty(marker);
   }
   const sizes = new ResizeObserver(entries => {
     for (const {target, contentRect} of entries) {
@@ -875,7 +879,8 @@ manager.install();
   }
   function start() {
     document.head.append(sheet);
-    changes.observe(document.body, {subtree: true, childList: true, characterData: true});
+    changes.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['contenteditable', 'data-menu-material', 'data-mermaid']});
     document.fonts.addEventListener('loadingdone', fontsChanged);
     syncScrollports();
   }

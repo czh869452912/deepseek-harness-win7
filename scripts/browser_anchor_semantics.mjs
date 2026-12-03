@@ -529,7 +529,7 @@ try{
   </style><div data-conversation-scroll><main data-chat-flow>
     ${Array.from({length:60},(_,i)=>`<article data-chat-flow-key="row-${i}" data-chat-turn="${i}"
       data-chat-flow-kind="user"><span>${'History text for wrapping. '.repeat(10)}</span>
-      ${i===1?'<iframe title="Rich content"></iframe>':''}</article>`).join('')}
+      ${i===1?'<iframe title="Rich content"></iframe>':i===2?'<div class="md-table-wide">Wide table</div>':''}</article>`).join('')}
     </main></div>`);
   const readHistory=()=>history.evaluate(()=>{
     const scroll=document.querySelector('[data-conversation-scroll]');
@@ -540,8 +540,8 @@ try{
   await history.addScriptTag({content:input.script});
   await history.waitForFunction(()=>getComputedStyle(document.querySelector('[data-chat-flow-key="row-0"]')).contentVisibility==='auto');
   assert.deepEqual(await readHistory(),initialHistory,'Measured offscreen rows retain the history height and scroll position');
-  assert.deepEqual(await history.evaluate(()=>[1,59].map(i=>getComputedStyle(document.querySelector(`[data-chat-flow-key="row-${i}"]`)).contentVisibility)),
-    ['visible','visible'],'Rich content and recent rows must keep their upstream rendering');
+  assert.deepEqual(await history.evaluate(()=>[1,2,59].map(i=>getComputedStyle(document.querySelector(`[data-chat-flow-key="row-${i}"]`)).contentVisibility)),
+    ['visible','visible','visible'],'Rich content and recent rows must keep their upstream rendering');
   await history.locator('[data-chat-flow-key="row-20"]').evaluate(row=>row.scrollIntoView({block:'center'}));
   assert.equal(await history.locator('[data-chat-flow-key="row-20"] span').evaluate(span=>{
     const box=span.getBoundingClientRect();

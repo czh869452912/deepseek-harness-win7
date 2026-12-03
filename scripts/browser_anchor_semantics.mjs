@@ -522,6 +522,40 @@ try{
   }),true);
   result.rows.push({name:'inherited-color-palette'});
   await colors.close();
+  const history=await browser.newPage({viewport:{width:760,height:500}});
+  await history.setContent(`<style>
+    [data-conversation-scroll]{width:600px;height:400px;overflow:auto}
+    article{padding:8px;border:1px solid;margin:8px 0}
+  </style><div data-conversation-scroll><main data-chat-flow>
+    ${Array.from({length:60},(_,i)=>`<article data-chat-flow-key="row-${i}" data-chat-turn="${i}"
+      data-chat-flow-kind="user"><span>${'History text for wrapping. '.repeat(10)}</span>
+      ${i===1?'<iframe title="Rich content"></iframe>':''}</article>`).join('')}
+    </main></div>`);
+  const readHistory=()=>history.evaluate(()=>{
+    const scroll=document.querySelector('[data-conversation-scroll]');
+    return {height:scroll.scrollHeight,top:scroll.scrollTop};
+  });
+  await history.evaluate(()=>{const scroll=document.querySelector('[data-conversation-scroll]');scroll.scrollTop=scroll.scrollHeight;});
+  const initialHistory=await readHistory();
+  await history.addScriptTag({content:input.script});
+  await history.waitForFunction(()=>getComputedStyle(document.querySelector('[data-chat-flow-key="row-0"]')).contentVisibility==='auto');
+  assert.deepEqual(await readHistory(),initialHistory,'Measured offscreen rows retain the history height and scroll position');
+  assert.deepEqual(await history.evaluate(()=>[1,59].map(i=>getComputedStyle(document.querySelector(`[data-chat-flow-key="row-${i}"]`)).contentVisibility)),
+    ['visible','visible'],'Rich content and recent rows must keep their upstream rendering');
+  await history.locator('[data-chat-flow-key="row-20"]').evaluate(row=>row.scrollIntoView({block:'center'}));
+  assert.equal(await history.locator('[data-chat-flow-key="row-20"] span').evaluate(span=>{
+    const box=span.getBoundingClientRect();
+    return box.height>0 && box.top>0 && box.bottom<400;
+  }),true,'Jumping to historical content must reveal the original text');
+  const originalSize=await history.locator('[data-chat-flow-key="row-0"]')
+    .evaluate(row=>row.style.getPropertyValue('--dsh-host-history-block-size'));
+  await history.locator('[data-conversation-scroll]').evaluate(scroll=>{scroll.style.width='360px';});
+  await history.waitForFunction(previous=>{
+    const current=document.querySelector('[data-chat-flow-key="row-0"]').style.getPropertyValue('--dsh-host-history-block-size');
+    return parseFloat(current)>parseFloat(previous);
+  },originalSize);
+  result.rows.push({name:'measured-history-scroll-jump-and-resize'});
+  await history.close();
   const menuColors=await browser.newPage();
   await menuColors.setContent(`<style>
     body{--ink:#ff0000} body[data-ds-dark-theme]{--ink:#00ff00}

@@ -782,3 +782,114 @@ const manager = {install() {
 manager.install();
 
 })();
+
+(() => {
+  if (typeof document === 'undefined' || CSS.supports('anchor-name: --dsh-native') ||
+      !CSS.supports('contain-intrinsic-block-size', 'auto 1px')) return;
+
+  const marker = '--dsh-host-history-block-size';
+  const scrollSelector = '[data-conversation-scroll]';
+  const flow = ':is([data-chat-flow], [data-slot="conversation.chat.flow"])';
+  // These seats carry the upstream chat flow identities. Process groups and
+  // rows supplied by other surfaces keep their ordinary layout.
+  const seat = `[data-chat-flow-key][data-chat-turn]:is([data-chat-flow-kind="user"],
+    [data-chat-group-part="response"],[data-chat-flow-kind="turn-process"],[data-chat-flow-kind="turn-tail"])`;
+  const row = `${flow} > ${seat}`;
+  const eligible = `${row}:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden],
+      :has(img,svg[data-mermaid],video,iframe,canvas,[contenteditable],[data-menu-material]))`;
+  const sheet = document.createElement('style');
+  sheet.textContent = `@media screen {
+    ${scrollSelector} ${eligible}[style*="${marker}"]:not(:hover,:focus-within) {
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto var(${marker});
+    }
+  }`;
+
+  // Capture the natural block size before handing off to Chromium. The scroll
+  // owner can keep using the original row boxes for history paging and jumps.
+  const sized = new Set(), scrollports = new Map();
+  let pending = 0;
+  function measure() {
+    pending = 0;
+    for (const element of sized) if (!element.isConnected) release(element);
+    const measured = [];
+    for (const port of scrollports.keys()) {
+      for (const element of port.querySelectorAll(eligible)) {
+        if (sized.has(element)) continue;
+        const style = getComputedStyle(element);
+        let height = parseFloat(style.blockSize);
+        if (style.boxSizing === 'border-box') {
+          height -= parseFloat(style.paddingBlockStart) + parseFloat(style.paddingBlockEnd) +
+            parseFloat(style.borderBlockStartWidth) + parseFloat(style.borderBlockEndWidth);
+        }
+        if (height > 0) measured.push([element, height]);
+      }
+    }
+    for (const [element, height] of measured) {
+      element.style.setProperty(marker, height + 'px');
+      sized.add(element);
+    }
+  }
+  function schedule() {
+    if (!pending) pending = requestAnimationFrame(measure);
+  }
+  function release(element) {
+    if (sized.delete(element)) element.style.removeProperty(marker);
+  }
+  const sizes = new ResizeObserver(entries => {
+    for (const {target, contentRect} of entries) {
+      const width = contentRect.width, previous = scrollports.get(target);
+      if (previous && previous !== width) {
+        for (const element of sized) if (target.contains(element)) release(element);
+        schedule();
+      }
+      scrollports.set(target, width);
+    }
+  });
+  function syncScrollports() {
+    for (const port of scrollports.keys()) if (!port.isConnected) {
+      sizes.unobserve(port);
+      scrollports.delete(port);
+    }
+    for (const port of document.querySelectorAll(scrollSelector)) if (!scrollports.has(port)) {
+      scrollports.set(port, 0);
+      sizes.observe(port);
+    }
+    for (const element of sized) if (!element.isConnected) release(element);
+    schedule();
+  }
+  const changes = new MutationObserver(records => {
+    for (const {target, addedNodes, removedNodes} of records) {
+      if ([...addedNodes, ...removedNodes].some(node => node.nodeType === 1 &&
+          (node.matches(scrollSelector) || node.querySelector(scrollSelector)))) syncScrollports();
+      const element = target.nodeType === 1 ? target : target.parentElement;
+      if (!element || element.closest('[data-step-process]')) continue;
+      if (element.matches(flow)) schedule();
+      const updated = element.closest(seat);
+      if (updated && sized.has(updated)) {release(updated); schedule();}
+    }
+  });
+  function fontsChanged() {
+    for (const element of sized) release(element);
+    schedule();
+  }
+  function start() {
+    document.head.append(sheet);
+    changes.observe(document.body, {subtree: true, childList: true, characterData: true});
+    document.fonts.addEventListener('loadingdone', fontsChanged);
+    syncScrollports();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});
+  else start();
+  window.addEventListener('pagehide', () => {
+    changes.disconnect();
+    sizes.disconnect();
+    document.fonts.removeEventListener('loadingdone', fontsChanged);
+    cancelAnimationFrame(pending);
+    pending = 0;
+    for (const element of sized) release(element);
+    scrollports.clear();
+    sheet.remove();
+  });
+  window.addEventListener('pageshow', event => {if (event.persisted) start();});
+})();

@@ -86,6 +86,12 @@ def test_current_gate_smokes_and_extracts_the_same_fresh_archive(tmp_path, monke
     monkeypatch.setattr(gate.lanes, 'PLAN', plan)
     events, archives = [], {}
 
+    def browser_semantics(selected_node, source, legacy_browser, modern_browser, destination, environment):
+        assert (selected_node, source, legacy_browser, modern_browser, destination) == (
+            node, tmp_path / 'reference', browser108, browser, output)
+        events.append('browser-semantics')
+        return dict(status='passed', rows=1)
+
     def build(architecture, *args):
         events.append('build-' + architecture)
         folder = output / ('build-' + architecture); folder.mkdir()
@@ -113,6 +119,7 @@ def test_current_gate_smokes_and_extracts_the_same_fresh_archive(tmp_path, monke
         return dict(status='passed', inputs_unchanged=True)
 
     monkeypatch.setattr(gate, 'build_archive', build)
+    monkeypatch.setattr(gate.retained, 'run_browser_compatibility_semantics', browser_semantics)
     monkeypatch.setattr(gate.retained, 'run_python_regression', regression)
     monkeypatch.setattr(gate.retained, 'validate_regression', lambda path: {})
     def source_lane(*args):
@@ -129,11 +136,11 @@ def test_current_gate_smokes_and_extracts_the_same_fresh_archive(tmp_path, monke
     if damage == 'changed-archive':
         with pytest.raises(ValueError, match='Frozen built archive changed'):
             gate.verify(args, output)
-        assert events == ['build-x64', 'regression']
+        assert events == ['browser-semantics', 'build-x64', 'regression']
     else:
         result = gate.verify(args, output)
         assert result['result'] == 'passed' and result['inputs_unchanged']
-        assert events == ['build-x64', 'regression', 'extracted-x64', 'build-x86', 'extracted-x86']
+        assert events == ['browser-semantics', 'build-x64', 'regression', 'extracted-x64', 'build-x86', 'extracted-x86']
 
 
 @pytest.mark.parametrize('damage', ['none', 'changed-original'])

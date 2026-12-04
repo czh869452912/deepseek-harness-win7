@@ -82,7 +82,13 @@ async def test_backend_failure_command_with_spaces_runs_actual_cli(profile, regi
         async def interrupted():
             with host['ctx'].pythonProfileLease.exclusive_window():
                 store.uninstall(str(directory), PACKAGE, lease=host['ctx'].pythonProfileLease)
-            return dict(restore=dict(application='failed', error=dict(code='operation-error', diagnostic='injected restore failure')))
+            return {
+                'from': '1.0.0', 'to': '2.0.0', 'step': 'install',
+                'result': dict(changed=False, application='failed', stage='install', target=PACKAGE,
+                               error=dict(code='operation-error', diagnostic='injected update failure')),
+                'restore': dict(changed=False, application='failed', stage='install', target=PACKAGE,
+                                error=dict(code='operation-error', diagnostic='injected restore failure')),
+            }
         result = await host['ctx'].profilePackages.update(PACKAGE, interrupted, 0)
         command = result['recovery']['command']
         assert command[:5] == ['dsh', 'plugin', '--profile', 'python-test', 'recover']

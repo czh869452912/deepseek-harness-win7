@@ -44,11 +44,14 @@ async def test_real_sse_rebuild_missing_file_recovery_and_unload(tmp_path):
         rebuilt = await frame(reader)
         assert rebuilt == dict(type='rebuilt', id='@fixture/client', rev=registry.graph()['entries'][0]['rev'])
         assert rebuilt['rev'] != initial['graph']['entries'][0]['rev']
+        assert await frame(reader) == {'type': 'graph', 'graph': registry.graph()}
         bundle.unlink()
         await asyncio.sleep(.04)
         bundle.write_text('module.exports = 30000;', encoding='utf-8')
         recovered = await frame(reader)
+        assert recovered == dict(type='rebuilt', id='@fixture/client', rev=registry.graph()['entries'][0]['rev'])
         assert recovered['rev'] != rebuilt['rev']
+        assert await frame(reader) == {'type': 'graph', 'graph': registry.graph()}
         await asyncio.wait_for(plugin.dispose(), 3)
         await asyncio.wait_for(reader.read(), 3)
         assert not registry.rebuild_listeners and not registry._listeners
@@ -59,7 +62,7 @@ async def test_real_sse_rebuild_missing_file_recovery_and_unload(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_route_registration_failure_releases_earlier_subscriptions():
+async def test_failed_optional_web_route_keeps_native_stream_until_unload():
     class Modules:
         def __init__(self):
             self.listeners = []
@@ -70,14 +73,21 @@ async def test_route_registration_failure_releases_earlier_subscriptions():
             return lambda: self.listeners.remove(listener)
         rebuild_listener = on_graph_changed
     class Server:
+        def __init__(self):
+            self.attempted = asyncio.Event()
         def register(self, *args):
+            self.attempted.set()
             raise RuntimeError('route rejected')
-    ctx, modules = Context(), Modules()
+    ctx, modules, server = Context(), Modules(), Server()
     ctx.set_service('clientModules', modules)
-    ctx.set_service('webServer', Server())
+    ctx.set_service('webServer', server)
     try:
-        with pytest.raises(Exception, match='route rejected'):
-            await ctx.plugin(ClientHmrPlugin)
+        plugin = await ctx.plugin(ClientHmrPlugin)
+        await asyncio.wait_for(server.attempted.wait(), 3)
+        assert callable(ctx.get('clientHmrStream'))
+        assert len(modules.listeners) == 2
+        await asyncio.wait_for(plugin.dispose(), 3)
         assert not modules.listeners
+        assert ctx.get('clientHmrStream') is None
     finally:
         await ctx.fiber.dispose()

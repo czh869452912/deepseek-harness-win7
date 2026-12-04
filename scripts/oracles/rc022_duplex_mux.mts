@@ -20,6 +20,11 @@ for(const name of cases){
  }
  const failure=(error:any)=>{const remote=remoteErrorOf(error);return remote?{code:remote.code,message:remote.message,details:remote.details}:{code:'fixture/error',message:error.message,details:{}}}
  const mux=new RemoteStreamMuxServer(opener,failure,{heartbeatIntervalMs:name==='heartbeat'?20:10000,streamInboxBytes:['compression','no-negotiation'].includes(name)?8192:200,compression:['compression','no-negotiation'].includes(name)})
+ const heartbeat = mux as unknown as {startHeartbeat(): void}
+ const startHeartbeat = heartbeat.startHeartbeat.bind(mux)
+ // The open frame resets the missed-Pong count. Start the real timer after
+ // the fixture stream reaches ready, as in the Native observer.
+ if (name === 'heartbeat') heartbeat.startHeartbeat = () => {}
  server.on('upgrade',(request,socket,head)=>mux.handleUpgrade(request,socket,head,peer));server.listen(0,'127.0.0.1');await once(server,'listening')
  const client=new WebSocket('ws://127.0.0.1:'+(server.address() as any).port,{perMessageDeflate:name==='compression',autoPong:name!=='heartbeat'}),queue:any[]=[],waiting:any[]=[],frames:any[]=[];let pings=0
  const put=(value:any)=>waiting.length?waiting.shift()(value):queue.push(value)
@@ -43,7 +48,8 @@ for(const name of cases){
    else if(name==='invalid'){client.send('{');await take()}
    else if(name==='binary'){client.send(Buffer.from('binary'));await take()}
    else if(name==='peer-left'){await peer.dispose();await take()}
-   else if(['failure','cycle','heartbeat'].includes(name))await take()
+   else if(name==='heartbeat'){startHeartbeat();await take();await ended}
+   else if(['failure','cycle'].includes(name))await take()
   }
   rows.push({name,frames,windows,compressed:client.extensions.includes('permessage-deflate'),compressedFrames:flags,heartbeatPings:name==='heartbeat'?pings:0})
  }finally{release();client.terminate();await mux.close();await new Promise<void>(resolve=>server.close(()=>resolve()));await ctx.fiber.dispose()}

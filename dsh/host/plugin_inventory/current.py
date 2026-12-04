@@ -1,4 +1,6 @@
 """Current Loader and optional preset compositions without an inventory cache."""
+import asyncio
+
 from dsh.boot.package_meta import metadata_inventory
 from dsh.cordis.awaiting import await_callback_result
 from dsh.cordis.errors import ThrownValueError
@@ -9,11 +11,17 @@ FIBER_PHASE = {0:'pending', 1:'loading', 2:'active', 3:'failed', 4:None, 5:'unlo
 
 
 async def read_plugin_inventory(ctx):
-    with metadata_inventory():
-        return await _read_plugin_inventory(ctx)
+    # Keep the request's ContextVar scope in one task when Typert enters the
+    # Remote coroutine eagerly before handing off its continuation.
+    return await asyncio.create_task(_read_plugin_inventory(ctx))
 
 
 async def _read_plugin_inventory(ctx):
+    with metadata_inventory():
+        return await _collect_plugin_inventory(ctx)
+
+
+async def _collect_plugin_inventory(ctx):
     entries = []
     packages = ctx.get('pluginPackages')
     for entry in ctx.loader.entries():

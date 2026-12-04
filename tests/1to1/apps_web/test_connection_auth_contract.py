@@ -487,7 +487,7 @@ async def test_shipped_api_route_refuses_untrusted_and_unauthenticated_requests_
         payload = json.loads(bytes(dispatched.body).decode("utf-8"))
         assert payload["type"] == "server-response"
         assert payload["rpcId"] == "r1"
-        assert payload["result"]["ok"] is True
+        assert payload["result"]["ok"] is True, payload["result"]
     finally:
         from canonical_web_fixture import close_web_context
         await close_web_context(ctx)

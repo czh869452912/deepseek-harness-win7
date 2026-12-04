@@ -252,6 +252,6 @@ def test_original_browser_installed_python_web_package_journey(tmp_path):
     assert '/api/remote.mux' in report['sockets'] and len(report['replies']) == 6
     steps = {row['step'] for row in report['steps'] if row['passed']}
     assert {'host-unload-withdraws-strict-remote-retained-client-call-rejected',
-        'page-refresh-removes-unloaded-client-from-original-boot-graph',
+        'unloaded-client-removed-by-hmr-and-absent-on-page-refresh',
         'restart-from-installed-package', 'upgrade-from-installed-package',
         'rollback-from-installed-package', 'remove-from-installed-package'} <= steps

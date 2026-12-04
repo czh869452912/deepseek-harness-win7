@@ -282,6 +282,33 @@ try {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((yes, no) => { socket.addEventListener('open', yes, { once: true }); socket.addEventListener('error', no, { once: true }); });
   cdp = new CDP(socket);
+  if (!report.session) {
+    // Hold delivery of the real HMR graph briefly so we can verify the revoked
+    // Remote with a still-mounted Client, then observe live Client disposal.
+    await cdp.call('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+      const add = EventSource.prototype.addEventListener;
+      let pending = null;
+      globalThis.holdPackageGraph = () => { pending = []; };
+      globalThis.hasHeldPackageGraph = () => pending.length > 0;
+      globalThis.releasePackageGraph = () => {
+        const frames = pending;
+        pending = null;
+        for (const deliver of frames) deliver();
+      };
+      EventSource.prototype.addEventListener = function (type, listener, options) {
+        if (type !== 'message' || !this.url.endsWith('/plugins/events')) {
+          return add.call(this, type, listener, options);
+        }
+        return add.call(this, type, function (event) {
+          if (pending && JSON.parse(event.data).type === 'graph') {
+            pending.push(() => listener.call(this, event));
+          } else {
+            listener.call(this, event);
+          }
+        }, options);
+      };
+    })()`});
+  }
   if (options['debug-trace']) {
     report.traceEvents = [];
     cdp.listeners.push(message => {
@@ -435,19 +462,23 @@ try {
   await until(() => cdp.evaluate('document.querySelector("[data-python-web-echo-result]")?.textContent === "ready"'), 'fresh Client after page reload');
   await echo('1.0.0', report.exported ? 4 : 2);
   report.steps.push({ step: 'page-refresh-restores-client-with-host-retained', passed: true });
+  const timeOrigin = await cdp.evaluate('performance.timeOrigin');
+  await cdp.evaluate('holdPackageGraph()');
   const unloaded = await command('unload');
   assert.equal(unloaded.calls, null); assert.equal(unloaded.descriptor, false); assert.equal(unloaded.seen, true);
   assert.equal(unloaded.graph.entries.some(row => row.id === packageName), false);
-  // The pinned HMR deliberately keeps the initial boot graph until page reload.
-  assert.equal(await count('[data-python-web-echo]'), 1);
+  await until(() => cdp.evaluate('hasHeldPackageGraph()'), 'received HMR withdrawal graph');
   await click('[data-python-web-echo-call]');
   const rejected = await until(() => cdp.evaluate(`(() => {try {const value=JSON.parse(document.querySelector('[data-python-web-echo-result]')?.textContent); return value.ok === false && value;} catch {return false;}})()`), 'retained Client rejected after Host withdrawal');
   await assertWithdrawnRemote(rejected);
   assert.equal((await command('snapshot')).calls, null);
   report.steps.push({ step: 'host-unload-withdraws-strict-remote-retained-client-call-rejected', passed: true });
+  await cdp.evaluate('releasePackageGraph()');
+  await until(async () => !await count('[data-python-web-echo]'), 'HMR removes unloaded Client');
+  assert.equal(await cdp.evaluate('performance.timeOrigin'), timeOrigin);
   await reloadPage();
   await until(async () => !await count('[data-python-web-echo]') && await count('[class*="frame"]'), 'page reload reads graph without unloaded Client');
-  report.steps.push({ step: 'page-refresh-removes-unloaded-client-from-original-boot-graph', passed: true });
+  report.steps.push({ step: 'unloaded-client-removed-by-hmr-and-absent-on-page-refresh', passed: true });
   await transition('restart', '1.0.0');
   await transition('upgrade', '2.0.0');
   await transition('rollback', '1.0.0');

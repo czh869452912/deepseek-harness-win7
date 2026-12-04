@@ -71,10 +71,12 @@ def test_unconfirmed_codepage_is_escaped_without_guessing_gbk(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_real_redirected_child_preserves_fatal_stderr_and_exit_status(tmp_path):
+async def test_real_redirected_child_preserves_fatal_stderr_and_exit_status(tmp_path, monkeypatch):
     import sys
     from dsh.cordis.context import Context
     from dsh.subprocess import LocalSubprocessRuntime, SubprocessCollect, SubprocessSpawnSpec, SubprocessStdio
+    from dsh.subprocess import collector
+    monkeypatch.setattr(collector, '_default_spill_dir', str(tmp_path))
     ctx = Context()
     runtime = LocalSubprocessRuntime(ctx)
     text = 'Windows PowerShell 初始化失败\r\n'
@@ -89,6 +91,9 @@ async def test_real_redirected_child_preserves_fatal_stderr_and_exit_status(tmp_
         value = handle.collected.stderr.read_from(0)
         assert outcome.exitCode == 17
         assert value.text == text
-        assert Path(value.spillPath).read_bytes() == raw
+        assert value.spillPath is not None, 'redirected PowerShell stderr must retain the original bytes'
+        spill = Path(value.spillPath)
+        assert spill.parent == tmp_path
+        assert spill.read_bytes() == raw
     finally:
         await ctx.fiber.dispose()

@@ -42,14 +42,19 @@ def observe(product_root, python, source=False, environment=None):
             handles = []
             try:
                 deadline = time.monotonic() + 10
-                while not (workspace / 'tree.json').is_file():
-                    if time.monotonic() >= deadline or host.poll() is not None:
+                state_path = workspace / 'tree.json'
+                while True:
+                    try:
+                        # A published Windows path can still be briefly locked.
+                        state = json.loads(state_path.read_text(encoding='utf-8'))
+                        break
+                    except (FileNotFoundError, PermissionError) as error:
                         if host.poll() is not None:
                             stdout, stderr = host.communicate(timeout=2)
-                            raise RuntimeError('Managed tree did not publish readiness: ' + stderr.decode('utf-8', 'replace'))
-                        raise RuntimeError('Managed tree did not publish readiness before deadline')
-                    time.sleep(0.01)
-                state = json.loads((workspace / 'tree.json').read_text(encoding='utf-8'))
+                            raise RuntimeError('Managed tree did not publish readiness: ' + stderr.decode('utf-8', 'replace')) from error
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError('Managed tree did not publish readable readiness before deadline') from error
+                        time.sleep(0.01)
                 if (set(state) != {'root', 'descendant', 'cwd'} or state['cwd'] != str(workspace)
                         or any(type(state[name]) is not int or state[name] <= 0 for name in ('root', 'descendant'))
                         or state['root'] == state['descendant']):

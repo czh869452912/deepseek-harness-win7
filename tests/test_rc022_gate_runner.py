@@ -89,14 +89,17 @@ def test_ptc_preparations_share_no_caller_workspace(tmp_path, monkeypatch):
 
 
 def test_cleanup_failure_retains_completed_process_receipt(tmp_path, monkeypatch):
-    monkeypatch.setattr(gate, 'run_observer', lambda *args, **kwargs: 0)
     workspace = tmp_path / 'temporary'; workspace.mkdir()
     monkeypatch.setattr(gate.tempfile, 'mkdtemp', lambda **kwargs: str(workspace))
+    def observer(command, cwd, env, log, timeout):
+        assert {env[name] for name in ('TEMP', 'TMP', 'TMPDIR')} == {str(workspace)}
+        return 0
+    monkeypatch.setattr(gate, 'run_observer', observer)
     def locked(path):
         raise PermissionError('owned file remains locked')
     monkeypatch.setattr(gate, 'remove_owned', locked)
     with pytest.raises(PermissionError, match='remains locked'):
-        gate.execute(['fixture'], tmp_path, tmp_path, 'fixture', {}, 1)
+        gate.execute(['fixture'], tmp_path, tmp_path, 'fixture', {'TMPDIR': str(tmp_path)}, 1)
     receipt = json.loads((tmp_path / 'commands/fixture.json').read_text(encoding='utf-8'))
     assert receipt['completed'] and receipt['exit_code'] == 0
     assert receipt['workspace'] == str(workspace)

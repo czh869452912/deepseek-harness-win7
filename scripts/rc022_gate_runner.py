@@ -208,7 +208,7 @@ def retire_success(output, names, receipt_name='gate-cleanup.json'):
 def execute(command, cwd, output, name, environment, timeout):
     commands = output / 'commands'; commands.mkdir(exist_ok=True)
     workspace = Path(tempfile.mkdtemp(prefix='g-')).resolve()
-    env = dict(environment, TEMP=str(workspace), TMP=str(workspace))
+    env = dict(environment, TEMP=str(workspace), TMP=str(workspace), TMPDIR=str(workspace))
     receipt = dict(command=command, cwd=str(cwd), workspace=str(workspace), completed=False)
     path = commands / (name + '.json')
     path.write_text(json.dumps(receipt, indent=2), encoding='utf-8')

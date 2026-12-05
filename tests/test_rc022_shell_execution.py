@@ -8,11 +8,22 @@ import pytest
 from dsh.cordis import Context
 from dsh.cordis.volatile import WRITE
 from dsh.shell.executor_current import CurrentPwshExecutor
+from dsh.subprocess import collector
 from dsh.subprocess.local_authorized import AuthorizedLocalSubprocessRuntime
 from scripts.rc022_shell_execution_probe import observe
 
 
+@pytest.fixture
+def private_spill_dir(tmp_path, monkeypatch):
+    # The process-wide spill directory is outside the test's ownership.
+    spill_dir = tmp_path / 'spill'
+    spill_dir.mkdir()
+    monkeypatch.setattr(collector, '_default_spill_dir', str(spill_dir))
+    return spill_dir
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures('private_spill_dir')
 async def test_canonical_executor_lifecycle_and_original_error_projection(tmp_path,monkeypatch):
     import scripts.rc022_shell_execution_probe as probe
     monkeypatch.setattr(probe,'WORKSPACE',tmp_path)
@@ -43,14 +54,16 @@ async def test_live_volatile_budgets_validate_at_next_resolve_and_optional_defau
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform!='win32',reason='Actual canonical Windows Job process')
-async def test_actual_powershell_utf8_spill_nonzero_exit_and_reload_ownership(tmp_path):
+async def test_actual_powershell_utf8_spill_nonzero_exit_and_reload_ownership(tmp_path,private_spill_dir):
     ctx=Context();provider=await ctx.plugin(AuthorizedLocalSubprocessRuntime);executor=await ctx.plugin(CurrentPwshExecutor,dict(cwd=str(tmp_path),maxOutputBytes=8));shell=ctx.shell;runtime=ctx.subprocess
     try:
         process=await shell.execute(shell.resolve(dict(command="[Console]::Write(('汉' * 100)); exit 5",timeoutMs=10000)))
         result=await asyncio.wait_for(process.result(),15)
         assert result['exitCode']==5 and not result['timedOut'] and not result['aborted']
         assert result['stdout']['truncated'] and result['stdout']['text']==('汉'*100).encode('utf-8')[-8:].decode('utf-8',errors='replace')
-        assert Path(result['stdout']['spillPath']).read_text(encoding='utf-8')=='汉'*100
+        spill_path=Path(result['stdout']['spillPath'])
+        assert spill_path.parent==private_spill_dir
+        assert spill_path.read_text(encoding='utf-8')=='汉'*100
         live=await shell.execute(shell.resolve(dict(command='Start-Sleep -Seconds 30',onExpiry='none',timeoutMs=1)))
         await executor.dispose();await asyncio.sleep(.02)
         assert live.status=='running' and runtime.live

@@ -47,7 +47,8 @@ async def test_winpty_native_console_state_unicode_and_owned_job_teardown(tmp_pa
         await reader.close()
         try:
             await asyncio.wait_for(terminal.terminate(), 3)
-            assert terminal.api.WaitForSingleObject(child, 0) == 0
+            # Job termination can finish before Windows signals this member's handle.
+            assert terminal.api.WaitForSingleObject(child, 1000) == 0
         finally:
             terminal.api.CloseHandle(child)
         assert terminal.done.done()

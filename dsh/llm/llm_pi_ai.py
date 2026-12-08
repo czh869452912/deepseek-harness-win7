@@ -27,13 +27,14 @@ class LLMPiAiPlugin(Plugin):
     id = 'llm-pi-ai'
     inject = ['llm']
     Config = config_schema()
+    durable_image_offload = False
 
     def apply(self, ctx):
         llm = ctx.get('llm')
         config = self.config or {}
         live = is_volatile(config.get('providers'))
         entry = plain_config(config)
-        adapter = PiAiAdapter(ctx, native_profiles(entry))
+        adapter = PiAiAdapter(ctx, native_profiles(entry), durable_image_offload=self.durable_image_offload)
         ctx.effect(lambda: adapter.close)
         source = [lambda: entry]
         registration = [None]
@@ -104,6 +105,7 @@ class _CurrentProviderConfig(Schema):
 
 
 class CurrentLLMPiAiPlugin(LLMPiAiPlugin):
+    durable_image_offload = True
     Config = _CurrentProviderConfig(dict(type='object', meta={'default': {}}, dict={
         'providers': LLMPiAiPlugin.Config.dict['providers'].volatile(),
     }))

@@ -27,8 +27,9 @@ def native_profiles(config):
 
 
 class PiAiAdapter:
-    def __init__(self, ctx, profiles):
+    def __init__(self, ctx, profiles, *, durable_image_offload=False):
         self.ctx, self.profiles = ctx, profiles
+        self.durable_image_offload = durable_image_offload
         self.active, self.closed = {}, False
 
     def _profile(self, provider):
@@ -75,12 +76,14 @@ class PiAiAdapter:
                 raise LlmError('pi-ai adapter has been unloaded', 'ABORTED')
             on_degrade = lambda reason: logging.getLogger('llm-pi-ai').warning('Unusable replay for %s/%s: %s', profile['provider'], model['id'], reason)
             attachments = self.ctx.get('attachments')
-            has_images = any(any(images(message['content'])) for message in request['messages'])
-            if has_images and 'image' not in model['input']:
+            image_blocks = [block for message in request['messages'] for block in images(message['content'])]
+            needs_images = any(not self.durable_image_offload or block.get('offloaded') is not True
+                               for block in image_blocks)
+            if needs_images and 'image' not in model['input']:
                 raise LlmError('pi-ai model "{}" does not support image input'.format(model['id']), 'UNSUPPORTED_CONTENT')
-            if has_images and attachments is None:
+            if needs_images and attachments is None:
                 raise LlmError('pi-ai image input requires the durable attachment service', 'UNSUPPORTED_CONTENT')
-            if has_images and attachments is not None:
+            if image_blocks:
                 def access(ref):
                     location = getattr(attachments, 'imageHostPath', None)
                     fs = self.ctx.get('fs')
@@ -88,7 +91,8 @@ class PiAiAdapter:
                     path = location(ref) if location else None
                     return mapping(path) if mapping and path is not None else None
                 context = await to_pi_context_with_images(request, attachments, access, profile['maxRequestImageBytes'],
-                    dict(maxPixels=profile['requestImagePixelBudget'], maxBytes=profile['requestImageMaxBytes']), on_degrade)
+                    dict(maxPixels=profile['requestImagePixelBudget'], maxBytes=profile['requestImageMaxBytes']), on_degrade,
+                    durable_image_offload=self.durable_image_offload)
             else:
                 context = to_pi_context(request, on_degrade)
             options = {key: profile[key] for key in ('thinkingBudgets', 'cacheRetention', 'transport', 'timeoutMs',

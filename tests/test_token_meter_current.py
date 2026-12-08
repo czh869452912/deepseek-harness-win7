@@ -50,6 +50,47 @@ def test_breakdown_checkpoint_detaches_and_retains_last_nonempty_system():
 
 
 @pytest.mark.asyncio
+async def test_image_offload_reprices_current_occurrences_without_mutating_usage_anchor():
+    from types import SimpleNamespace
+    from dsh.compaction.image_offload import imageOffloadProjection
+    from dsh.cordis.context import Context
+    from dsh.llm.deepseek_image_pricing_current import imagePricing
+    from scripts.rc022_image_offload_probe import image, message
+
+    ctx = Context()
+    try:
+        pricing = imagePricing(dict(models=[dict(id='vision', inputModalities=['image'])]), 'vision')
+        calls = []
+
+        def price(blocks):
+            calls.append([block.get('offloaded', False) for block in blocks])
+            return pricing.priceImages(blocks)
+
+        ctx.set_service('llm', SimpleNamespace(imageRequestPricing=lambda *_: SimpleNamespace(priceImages=price)))
+        meter = CurrentTokenMeter(ctx)
+        session = CurrentSession.create('images', format_version=4, projections=[imageOffloadProjection])
+        block = image('same')
+        user = session.append_event('user/message', message('image', [block, block]))
+        session.append('step/start', dict(turn=1, step=1))
+        session.append('request/header', dict(reason='initial', header=dict(config=dict(provider='p', model='vision'))))
+        session.append_event('assistant/message', dict(turn=1, step=1, stream=[], message=dict(
+            id='reply', role='assistant', source=dict(kind='model', provider='p', model='vision'), content=[])))
+        before = meter.measure(session)
+        assert calls[-2:] == [[False, False], [False, False]]
+        session.append('image/offload', dict(targets=[dict(seq=user['seq'], imageIndexes=[1])]))
+        live = meter.measure(session)
+        assert calls[-2:] == [[False, True], [False, False]]
+        assert live['baseline'] == before['baseline']
+        assert live['surfaceTokens'] < before['surfaceTokens']
+        assert live['nodes'][0]['heuristicTokens'] == before['nodes'][0]['heuristicTokens']
+        cold = CurrentSession.from_restore(session.id, session.snapshotEvents(), session.header,
+                                           0, format_version=4, projections=[imageOffloadProjection])
+        assert meter.measure(cold) == dict(live, logRevision=len(cold.events))
+    finally:
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
 async def test_v4_meter_keeps_empty_developer_positions_and_replays_old_checkpoints():
     session = CurrentSession.create('developer-meter', format_version=4)
     for identity, content in [('empty', []), ('removed', [dict(type='tool-removal', toolName='echo')])]:

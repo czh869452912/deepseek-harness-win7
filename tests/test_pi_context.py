@@ -57,3 +57,31 @@ def test_tool_result_keeps_originating_name_order_and_empty_output_marker():
     assert result['messages'][0]['isError'] is True
     assert result['messages'][0]['content'][0]['text'] == '(no output)'
     assert 'tools' not in result
+
+
+@pytest.mark.asyncio
+async def test_v4_tool_images_use_durable_offload_and_keep_call_identity():
+    fixture = next(row for row in FIXTURES if row['id'] == 'context-duplicate-image')
+    block = fixture['options']['messages'][0]['content'][0]
+    assert block['type'] == 'image'
+    reads = []
+
+    class Store:
+        def read_image_request(self, ref, policy, signal):
+            reads.append(ref['attachmentId'])
+            return dict(data=b'abcdef', bytes=6, width=2, height=2, mediaType='image/png')
+
+    tool = dict(role='tool', toolCallId='tool-1', isError=True, content=[block, block])
+    with pytest.raises(LlmError) as error:
+        await to_pi_context_with_images(dict(messages=[tool]), Store(), lambda ref: None, 8,
+                                        durable_image_offload=True)
+    assert error.value.failure['offloadImages'] == 1
+    assert error.value.code == 'IMAGE_OFFLOAD_REQUIRED'
+    tool = dict(tool, content=[dict(block, offloaded=True), block])
+    context = await to_pi_context_with_images(dict(messages=[tool]), Store(), lambda ref: None, 8,
+                                              durable_image_offload=True)
+    result, = context['messages']
+    assert (result['role'], result['toolCallId'], result['isError']) == ('toolResult', 'tool-1', True)
+    assert sum(item['type'] == 'image' for item in result['content']) == 1
+    assert 'omitted to fit request' in result['content'][0]['text']
+    assert len(reads) == 2

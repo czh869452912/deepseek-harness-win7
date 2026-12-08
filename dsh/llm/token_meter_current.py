@@ -29,7 +29,8 @@ def analyze(event, format_version=3):
         for block in blocks:
             kind=block['type']
             if kind in ('image','file'):
-                node['images' if kind=='image' else 'files'].append(block['attachment'])
+                attachment = block if kind == 'image' and format_version == 4 else block['attachment']
+                node['images' if kind=='image' else 'files'].append(attachment)
                 node[kind+'StructuralTokens']+=estimate_structural_block(block)
             elif kind=='tool-result':collect(block['content'])
     if message is not None:collect(message['content'])
@@ -47,11 +48,11 @@ def plan_surface(nodes, event, format_version=3):
 
 
 def price_surface(nodes,pricing=None,file_text=None):
-    refs=[ref for node in nodes for ref in node['images']] if pricing is not None else []
+    occurrences = [image for node in nodes for image in node['images']] if pricing is not None else []
     has_files=file_text is not None and any(node['files'] for node in nodes)
-    prices=pricing.priceImages(refs) if pricing is not None and (refs or has_files) else []
-    if len(prices)!=len(refs):
-        raise ValueError('token meter: route image pricing answered %s prices for %s occurrences' % (len(prices),len(refs)))
+    prices=pricing.priceImages(occurrences) if pricing is not None and (occurrences or has_files) else []
+    if len(prices)!=len(occurrences):
+        raise ValueError('token meter: route image pricing answered %s prices for %s occurrences' % (len(prices),len(occurrences)))
     cursor=0;result=[]
     for node in nodes:
         tokens=node['heuristicTokens']
@@ -60,11 +61,25 @@ def price_surface(nodes,pricing=None,file_text=None):
             tokens+=sum(estimate_content([dict(type='text',text=file_text(ref))]) for ref in node['files'])
         if pricing is not None and node['images']:
             tokens-=node['imageStructuralTokens']
-            for ref in node['images']:
+            for _ in node['images']:
                 price=prices[cursor];cursor+=1
                 tokens+=price['visualTokens']+estimate_content([dict(type='text',text=price['text'])])
         result.append(dict(seq=node['seq'],tokens=tokens,heuristicTokens=node['heuristicTokens']))
     return dict(nodes=result,surfaceTokens=sum(node['tokens'] for node in result))
+
+
+def offload_surface_images(nodes, targets):
+    indexes_by_seq = {target['seq']: set(target['imageIndexes']) for target in targets}
+    # Older usage anchors may still reference the nodes being replaced.
+    updated = []
+    for node in nodes:
+        indexes = indexes_by_seq.get(node['seq'])
+        if indexes is not None:
+            images = [dict(image, offloaded=True) if index in indexes else image
+                      for index, image in enumerate(node['images'])]
+            node = dict(node, images=images)
+        updated.append(node)
+    return updated
 
 
 class CurrentTokenMeter(TokenMeter):
@@ -85,8 +100,11 @@ class CurrentTokenMeter(TokenMeter):
             if step is None or (step['turn'],step['step'])!=(data['turn'],data['step']):
                 raise ValueError('token meter: step/end at seq %s has no matching step/start event' % seq)
             step=None
-        node=target=None
         format_version = getattr(session, 'format_version', 3)
+        if format_version == 4 and kind == 'image/offload':
+            state['surface'] = offload_surface_images(state['surface'], data['targets'])
+            return
+        node=target=None
         if isSurfaceEvent(event, format_version):
             node, target, _ = plan_surface(state['surface'], event, format_version)
         if kind=='assistant/message':

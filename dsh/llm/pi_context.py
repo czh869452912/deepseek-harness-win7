@@ -3,6 +3,7 @@ import asyncio
 import base64
 
 from dsh.llm.image_content import handle, images, offload
+from dsh.llm.image_content_current import offloadedImageText, projectOffloadedImages, requiredImageOffload
 from dsh.llm.llm_service import LlmError
 from dsh.llm.pi_replay import to_pi_assistant
 
@@ -83,9 +84,13 @@ def to_pi_context(options, on_degrade=None):
 
 
 async def to_pi_context_with_images(options, attachments, resolve_image_access,
-                                    max_request_image_bytes=None, request_image_policy=None, on_degrade=None):
+                                    max_request_image_bytes=None, request_image_policy=None, on_degrade=None,
+                                    *, durable_image_offload=False):
     policy = request_image_policy if request_image_policy is not None else dict(maxPixels=2048 * 2048, maxBytes=1024 * 1024)
     history = options['messages']
+    if durable_image_offload and any(block['type'] == 'tool-result'
+                                     for message in history for block in message['content']):
+        durable_image_offload = False
     # Reject roles before offloading: a tiny budget must never conceal unsupported input.
     for message in history:
         if message['role'] not in ('user', 'tool') and any(images(message['content'])):
@@ -95,10 +100,20 @@ async def to_pi_context_with_images(options, attachments, resolve_image_access,
     def project(messages, length):
         return offload(messages, limit, float('inf'), 1, 1, length, base64=True, access=resolve_image_access)
 
-    history = project(history, lambda ref: min(ref['bytes'], policy['maxBytes']))
+    if durable_image_offload:
+        history = projectOffloadedImages(history, lambda ref: offloadedImageText(ref, resolve_image_access(ref)))
+    else:
+        history = project(history, lambda ref: min(ref['bytes'], policy['maxBytes']))
     refs = {block['attachment']['attachmentId']: block['attachment'] for message in history for block in images(message['content'])}
     from dsh.attachment.images_current import request_image
     versions = await asyncio.gather(*(request_image(attachments, ref, policy, options.get('signal')) for ref in refs.values()))
     versions = dict(zip(refs, versions))
-    history = project(history, lambda ref: versions[ref['attachmentId']]['bytes'])
+    if durable_image_offload:
+        count = requiredImageOffload(history, dict(representation='base64', maxBytes=limit),
+                                     lambda block: versions[block['attachment']['attachmentId']]['bytes'])
+        if count:
+            raise LlmError('pi-ai request images exceed the route image budget; %s more oldest occurrence(s) must be offloaded.' % count,
+                           'IMAGE_OFFLOAD_REQUIRED', offloadImages=count)
+    else:
+        history = project(history, lambda ref: versions[ref['attachmentId']]['bytes'])
     return _convert(options, history, versions, resolve_image_access, on_degrade)

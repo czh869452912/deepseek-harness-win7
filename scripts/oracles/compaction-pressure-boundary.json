@@ -1,0 +1,9 @@
+{
+  "nodes": [0, 6166, 4517, 187, 423, 10],
+  "cases": [
+    {"retain": 5242, "range": null},
+    {"retain": 5160, "range": null},
+    {"retain": 5138, "range": null},
+    {"retain": 5137, "range": {"start": 1, "end": 1}}
+  ]
+}

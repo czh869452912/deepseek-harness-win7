@@ -1,8 +1,13 @@
 import asyncio
+from datetime import datetime, timezone
+import hashlib
+import json
 import logging
+import time
 from typing import Any, Dict, Optional
 from weakref import WeakKeyDictionary, ref
 
+from dsh import __version__
 from dsh.cordis.plugin import Plugin
 from dsh.cordis.service import Service
 from dsh.compaction.compaction_basic.config import (
@@ -10,6 +15,10 @@ from dsh.compaction.compaction_basic.config import (
 )
 from dsh.compaction.tool_pairing import tool_pairing_balanced_before
 from dsh.core.cancellation import aborted
+
+
+pressure_logger = logging.getLogger("dsh.compaction.pressure")
+PRESSURE_SKIP_INTERVAL_SECONDS = 60
 
 
 def routed_target(session):
@@ -99,6 +108,7 @@ class CompactionEngine(Service):
         self.config = self.resolved_config.values
         self.auto = self.config["auto"]
         self._warned_pressure_targets = set()
+        self._pressure_skips = WeakKeyDictionary()
         self._overflow_retries = WeakKeyDictionary()
         self._overflow_agents = WeakKeyDictionary()
         if ctx is not None and self.auto:
@@ -122,7 +132,8 @@ class CompactionEngine(Service):
             signal = payload.get("signal")
             if not aborted(signal):
                 try:
-                    await self.compact_if_needed(payload["agent"], "pressure", signal)
+                    await self.compact_if_needed(payload["agent"], "pressure", signal,
+                                                 turn=payload.get("turn"), step=payload.get("step"))
                 except Exception as error:
                     if isinstance(error, TargetPressureConfigError):
                         if error.target_key in self._warned_pressure_targets:
@@ -278,12 +289,36 @@ class CompactionEngine(Service):
 
     compactNow = compact_now
 
+    def _log_pressure_skip(self, session, spec, initial_pressure, measurement, turn, step):
+        if not pressure_logger.isEnabledFor(logging.INFO):
+            return
+        target = spec["target"]
+        route = (target["provider"], target["model"])
+        now = time.monotonic()
+        previous = self._pressure_skips.get(session)
+        if previous is not None and previous[0] == route and now - previous[1] < PRESSURE_SKIP_INTERVAL_SECONDS:
+            return
+        self._pressure_skips[session] = (route, now)
+        pressure_logger.info("%s", json.dumps(dict(
+            timestamp=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            reason="no_safe_range", hostVersion=__version__,
+            provider=route[0][:160], model=route[1][:160],
+            sessionRef=hashlib.sha256(session.id.encode("utf-8", "surrogatepass")).hexdigest(),
+            turn=turn, step=step, contextWindow=spec["contextWindow"],
+            thresholdTokens=spec["thresholdTokens"], retainTokens=spec["retainTokens"],
+            pressureBeforePrune=initial_pressure, pressureTokens=measurement["totalTokens"],
+            baselineKind=measurement.get("baseline", {}).get("kind"),
+        )))
+
     async def compact_if_needed(
         self,
         agent: Optional[Any] = None,
         trigger: str = "pressure",
         signal: Optional[Any] = None,
         session: Optional[Any] = None,
+        *,
+        turn: Optional[int] = None,
+        step: Optional[int] = None,
         **kwargs: Any,
     ) -> Any:
         target_session = session or (agent.session if agent and hasattr(agent, "session") else None)
@@ -316,20 +351,28 @@ class CompactionEngine(Service):
             key = target["provider"] + "/" + target["model"]
             raise TargetPressureConfigError(key, "compaction-basic: no context capacity for {}; configure contextWindow on that adapter model".format(key))
         spec = resolve_compact_spec(policy, context.get("contextWindow"))
-        if measurement["totalTokens"] < spec["thresholdTokens"]:
+        initial_pressure = measurement["totalTokens"]
+        if initial_pressure < spec["thresholdTokens"]:
+            self._pressure_skips.pop(target_session, None)
             return None
         if pruner is not None:
             pruner.prune_session(target_session)
             measurement = meter.measure(target_session)
         if measurement["totalTokens"] < spec["thresholdTokens"]:
+            self._pressure_skips.pop(target_session, None)
             return None
         result = None
         for _ in range(int(spec["compactionRetries"]) + 1):
             rng = self.select_range(target_session, measurement, retain_tokens=spec["retainTokens"])
             if rng is None:
                 if result is None:
+                    if not aborted(signal):
+                        self._log_pressure_skip(target_session, spec, initial_pressure, measurement, turn, step)
                     return None
-                break
+                raise RuntimeError("no safe compaction range can reduce context below threshold "
+                                   "({} estimated tokens >= threshold {})".format(
+                                       measurement["totalTokens"], spec["thresholdTokens"]))
+            self._pressure_skips.pop(target_session, None)
             result = await self.compact_region(start=rng["start"], end=rng["end"], session=target_session,
                                              agent=agent, signal=signal)
             measurement = meter.measure(target_session)

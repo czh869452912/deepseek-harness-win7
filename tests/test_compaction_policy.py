@@ -154,6 +154,41 @@ async def test_pressure_attempt_budget_and_oversized_envelope_fail_after_progres
 
 
 @pytest.mark.asyncio
+async def test_pressure_prunes_below_threshold_without_skip_diagnostic(caplog):
+    ctx, llm, session, engine, owner = setup(dict(thresholdRatio=1, retainTokens=180))
+    meter = ctx.get('tokenMeter')
+    before = meter.measure(session)
+    llm.window = before['totalTokens']
+    measurements = iter([before, dict(before, totalTokens=llm.window - 1)])
+    ctx.set_service('tokenMeter', SimpleNamespace(measure=lambda _: next(measurements)))
+    pruned = []
+    ctx.set_service('toolResultPruner', SimpleNamespace(prune_session=pruned.append))
+    caplog.set_level('INFO', logger='dsh.compaction.pressure')
+    try:
+        assert await engine.compact_if_needed(owner) is None
+        assert pruned == [session] and not llm.requests
+        assert not any(record.name == 'dsh.compaction.pressure' for record in caplog.records)
+    finally:
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
+async def test_pressure_rejected_second_summary_keeps_first_checkpoint():
+    ctx, llm, session, engine, owner = setup(dict(thresholdRatio=0.5, retainTokens=0, compactionRetries=1))
+    llm.summary = lambda count: 'first checkpoint' if count == 1 else 'oversized second summary ' * 200
+    session.append('request/header', dict(header=dict(config=dict(provider='routed', model='shared'),
+        system='x' * 3000), reason='resume'))
+    try:
+        with pytest.raises(ValueError, match='summary is not smaller'):
+            await engine.compact_if_needed(owner)
+        assert session.surface.replace_generation == 1 and len(llm.requests) == 2
+        assert sum(event['type'] == 'compaction/summary' for event in session.events) == 1
+        assert any('first checkpoint' in str(session.events[seq]) for seq in session.surface.nodes)
+    finally:
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
 async def test_aborted_pre_step_does_not_prune_resolve_or_summarize():
     ctx, llm, session, engine, owner = setup()
     signal = AbortController()

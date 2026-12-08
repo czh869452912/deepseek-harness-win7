@@ -1,7 +1,10 @@
 """Python 3.8 Windows pipe adapter: stdin/stdout v3 bytes, stderr lifecycle."""
 import argparse
 import asyncio
+from contextlib import contextmanager
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import sys
@@ -13,6 +16,30 @@ from dsh.host.desktop.wire import (CHUNK_BYTES, FrameDecoder, encode_start,
 
 CONTROL_PREFIX = 'DSH_DESKTOP_CONTROL '
 RESPONSE_WINDOW = 4
+
+
+@contextmanager
+def compaction_diagnostics(home):
+    """Retain only structured pressure skips in the Desktop user profile."""
+    logger = logging.getLogger('dsh.compaction.pressure')
+    directory = home / 'logs'
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(directory / 'compaction.jsonl', encoding='utf-8',
+                                      maxBytes=256 * 1024, backupCount=1, delay=True)
+    except OSError as error:
+        logging.getLogger(__name__).warning('Desktop compaction log setup failed (%s)', type(error).__name__)
+        yield
+        return
+    previous_level = logger.level
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+        handler.close()
 
 
 class RequestBody:
@@ -199,13 +226,15 @@ def main():
     parser.add_argument('--profile-dir', type=Path, required=True)
     parser.add_argument('--home', type=Path, required=True)
     options = parser.parse_args()
-    os.environ['DSH_HOME'] = str(options.home.resolve())
+    desktop_home = options.home.resolve()
+    os.environ['DSH_HOME'] = str(desktop_home)
     binary = sys.stdout.buffer
     # All plugin diagnostics belong to stderr. Only framed bytes use stdout.
     sys.stdout = sys.stderr
     if hasattr(sys.stderr, 'reconfigure'):
         sys.stderr.reconfigure(encoding='utf-8')
-    asyncio.run(serve(str(options.profile_dir.resolve()), binary))
+    with compaction_diagnostics(desktop_home):
+        asyncio.run(serve(str(options.profile_dir.resolve()), binary))
 
 
 if __name__ == '__main__':

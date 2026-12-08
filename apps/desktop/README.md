@@ -43,6 +43,15 @@ fd3/fd4/fd5 process ABI. The shell streams protocol responses, propagates
 cancellation and bounds buffered request bodies. Forced shutdown owns the
 Windows child process tree, including a development venv redirector.
 
+When automatic compaction reaches the pressure threshold and finds no safe
+initial range, the Desktop Host records `no_safe_range` in
+`$DSH_HOME/logs/compaction.jsonl`. The log includes the provider/model, window,
+threshold, retention budget, pressure before and after tool-result pruning,
+measurement source, and turn/step. The `sessionRef` field is the SHA-256 of the
+UTF-8 session ID. Repeated skips for the same session and route are recorded at
+most once per minute while pressure persists. The Host rotates the log at
+256 KiB and keeps one backup, `compaction.jsonl.1`.
+
 `scripts/build_desktop_inputs.mjs` reproduces the codec, locale, transport and
 manager renderer from the clean pinned rc.3 Source checkout. The generated
 `source-input.json` records every source/output hash. Development verification

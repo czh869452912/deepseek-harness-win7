@@ -1,7 +1,7 @@
 """v3 query consumers over the public stat/list/open handle contract."""
 import copy
 import math
-from functools import cmp_to_key
+from functools import cmp_to_key, partial
 
 from dsh.cordis.plugin import Plugin
 from dsh.core.session.current import snapshotSessionEvent
@@ -11,6 +11,7 @@ from dsh.core.session.types import SessionHeader
 from dsh.session import tracing
 from dsh.session.cold_read import readColdSessionLog
 from dsh.session.corpus import SessionCorpus
+from dsh.session.format_catalog.message_projections import currentSessionMessageProjections
 from dsh.session.icu_collation import locale_compare
 from dsh.session.observation import error_message, failure_value
 from dsh.session.observation_current import CurrentSessionObservationReader
@@ -83,12 +84,14 @@ class CurrentSessionCorpus(SessionCorpus):
     _assert_headers_compatible=staticmethod(assert_headers_compatible)
 
 
-def analyze_events(session_id,events):
-    return tracing.analyze_event_log(session_id,events,foldSurface)
+def analyze_events(session_id, events, format_version=3):
+    fold = partial(foldSurface, projections=currentSessionMessageProjections, format_version=format_version)
+    return tracing.analyze_event_log(session_id, events, fold)
 
 
-def documents(session_id,events):
-    return [dict(record,text=text) for record,event in zip(analyze_events(session_id,events)['records'],events)
+def documents(session_id, events, format_version=3):
+    records = analyze_events(session_id, events, format_version)['records']
+    return [dict(record,text=text) for record,event in zip(records,events)
             for text in [extract_session_event_text(event)] if text]
 
 
@@ -112,7 +115,7 @@ class CurrentSessionQueryService(SessionQueryService):
     async def readSession(self,session_id):
         loaded=await self._corpus.load(session_id)
         CurrentSession.create(session_id,loaded['events'],loaded['header'],loaded['inheritedEventCount'],
-                              format_version=loaded['header'].version)
+                              format_version=loaded['header'].version, projections=currentSessionMessageProjections)
         return dict(session=copy.deepcopy(loaded['header']),inheritedEventCount=loaded['inheritedEventCount'],
                     events=[snapshotSessionEvent(event,loaded['header'].version) for event in loaded['events']])
 
@@ -133,26 +136,29 @@ class CurrentSessionQueryService(SessionQueryService):
     async def readSurface(self,session_id,options=None):
         signal=options.get('signal') if isinstance(options,dict) else options
         loaded=await self._corpus.load(session_id,signal)
+        version = loaded['header'].version
         return dict(session=loaded['header'],inheritedEventCount=loaded['inheritedEventCount'],capturedThroughSeq=loaded['events'][-1]['seq'] if loaded['events'] else None,
-                    events=tracing.current_surface_events(session_id,loaded['events'],analyze_events,
-                        lambda event:snapshotSessionEvent(event,loaded['header'].version)))
+                    events=tracing.current_surface_events(session_id,loaded['events'],
+                        partial(analyze_events, format_version=version), lambda event:snapshotSessionEvent(event,version)))
 
     async def listEvents(self,session_id):
         loaded=await self._corpus.load(session_id)
-        return analyze_events(session_id,loaded['events'])['records']
+        return analyze_events(session_id, loaded['events'], loaded['header'].version)['records']
 
     def filterEvents(self,session_id,filters):
         from dsh.session.session_query import _materialized_read, materialize_session_event_result_filters
         async def read(owned):
             loaded=await self._corpus.load(session_id)
-            compile_text=compile_session_text_filter if getattr(self.ctx.get('sessions'),'format_version',3)>=4 else None
-            return filter_session_event_documents(documents(session_id,loaded['events']),owned,compile_text=compile_text)
+            version = loaded['header'].version
+            compile_text = compile_session_text_filter if version == 4 else None
+            return filter_session_event_documents(documents(session_id, loaded['events'], version), owned, compile_text=compile_text)
         return _materialized_read(filters,materialize_session_event_result_filters,read)
 
     async def traceEvent(self,request,signal=None):
         loaded=await self._corpus.load(request['sessionId'],signal)
         throw_aborted(signal)
-        return dict(session=loaded['header'],**tracing.trace_event(request['sessionId'],loaded['events'],request['seq'],analyze_events))
+        analyze = partial(analyze_events, format_version=loaded['header'].version)
+        return dict(session=loaded['header'],**tracing.trace_event(request['sessionId'],loaded['events'],request['seq'],analyze))
 
     async def readEvent(self,request,signal=None):
         windows=[]
@@ -204,18 +210,20 @@ def same_snapshots(first,second):
 
 
 def observe(header,events,inherited_event_count=0):
-    # The fingerprint uses the exact same detached header/events/cut. v3's surface
-    # classifier must run before the old event vocabulary can reject system heads.
+    # The fingerprint and document classifier use the same captured log cut.
     from dsh.cordis.json_text import stringify_json
     import base64,hashlib
     detached_header,detached_events=copy.deepcopy(header),copy.deepcopy(list(events))
     fingerprint=base64.urlsafe_b64encode(hashlib.sha256(stringify_json(dict(header=header_dict(detached_header),
         inheritedEventCount=inherited_event_count,events=detached_events)).encode('utf8')).digest()).decode('ascii').rstrip('=')
     return dict(header=detached_header,inheritedEventCount=inherited_event_count,
-                documents=documents(field(header,'id'),detached_events),fingerprint=fingerprint)
+                documents=documents(field(detached_header,'id'), detached_events, field(detached_header,'version')),
+                fingerprint=fingerprint)
 
 
 class CurrentSqliteSessionQueryEngine(SqliteSessionQueryEngine,CurrentSessionQueryService):
+    # Discard older derived rows even when their persistence revision still matches.
+    _schema_version = 9
     _resolve_config=staticmethod(resolve_config)
     _assert_headers_compatible=staticmethod(assert_headers_compatible)
     _same_snapshots=staticmethod(same_snapshots)

@@ -12,7 +12,7 @@ DERIVED_USER_TABLES = {
 JOURNAL_MODES = {'wal', 'delete', 'truncate', 'persist'}
 
 
-def open_search_database(path, journal_mode):
+def open_search_database(path, journal_mode, schema_version=SESSION_QUERY_SQLITE_SCHEMA_VERSION):
     if journal_mode not in JOURNAL_MODES:
         raise ValueError('Invalid session-search journal mode')
     actual = path if path == ':memory:' else os.path.abspath(path)
@@ -39,12 +39,12 @@ def open_search_database(path, journal_mode):
             if unknown:
                 raise RuntimeError('session-search database at "{}" has unrecognized user tables: {}'.format(
                     actual, ', '.join(unknown)))
-            if version != SESSION_QUERY_SQLITE_SCHEMA_VERSION:
+            if version != schema_version:
                 for name in tables:
                     database.exec('DROP TABLE IF EXISTS "{}"'.format(name.replace('"', '""')))
                 database.exec('PRAGMA user_version = 0')
         database.exec('PRAGMA journal_mode = ' + journal_mode.upper())
-        _persistent_schema(database)
+        _persistent_schema(database, schema_version)
         _temporary_schema(database)
         return database
     except BaseException:
@@ -52,7 +52,7 @@ def open_search_database(path, journal_mode):
         raise
 
 
-def _persistent_schema(database):
+def _persistent_schema(database, schema_version):
     database.exec('PRAGMA application_id = {}'.format(SESSION_QUERY_SQLITE_APPLICATION_ID))
     database.exec('''
         CREATE TABLE IF NOT EXISTS search_state (
@@ -87,7 +87,7 @@ def _persistent_schema(database):
             tokenize = 'unicode61'
         )
     ''')
-    database.exec('PRAGMA user_version = {}'.format(SESSION_QUERY_SQLITE_SCHEMA_VERSION))
+    database.exec('PRAGMA user_version = {}'.format(schema_version))
 
 
 def _temporary_schema(database):

@@ -19,7 +19,7 @@ from dsh.session.query_requests import (
     build_event_where, build_session_where, make_snippet,
     normalize_event_request, normalize_session_request,
 )
-from dsh.session.query_schema import open_search_database
+from dsh.session.query_schema import SESSION_QUERY_SQLITE_SCHEMA_VERSION, open_search_database
 from dsh.session.session_query import (
     SessionQueryError, SessionQueryService, build_session_event_search_documents,
     quote_fts_data, sanitize_fts_text,
@@ -156,6 +156,7 @@ def same_snapshots(first, second):
 
 
 class SqliteSessionQueryEngine(SessionQueryService):
+    _schema_version = SESSION_QUERY_SQLITE_SCHEMA_VERSION
     _resolve_config = staticmethod(resolve_config)
     _assert_headers_compatible = staticmethod(assert_headers_compatible)
     _same_snapshots = staticmethod(same_snapshots)
@@ -207,7 +208,7 @@ class SqliteSessionQueryEngine(SessionQueryService):
             await self._ensure_ready(None)
 
     async def _open(self):
-        self._db = open_search_database(self.config['path'], self.config['journalMode'])
+        self._db = open_search_database(self.config['path'], self.config['journalMode'], self._schema_version)
         generation = self._db.prepare('SELECT global_generation FROM search_state WHERE singleton = 1').get()['global_generation']
         self._global_generation = self._local_generation = generation
 

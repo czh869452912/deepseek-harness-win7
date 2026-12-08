@@ -36,6 +36,75 @@ async def test_surface_and_event_windows_snapshot_the_loaded_format(version):
     assert all(actual is not original for actual,original in zip(surface['events'],events))
 
 
+@pytest.mark.asyncio
+async def test_v4_query_replays_tool_updates_and_offloaded_images_live_and_cold(tmp_path):
+    from dsh.compaction.image_offload import offloadOldestImages
+    from dsh.session.query_schema import open_search_database
+    from scripts.oracles.generate_agent_machine_current_cases import response
+    from scripts.rc022_candidate_fixture import setup
+    from scripts.rc022_image_offload_probe import image, message
+
+    root = tmp_path / 'candidate'
+    root.mkdir()
+    ctx = await setup(root, extra=[('compaction-image-offload', {})],
+                      script=[response() for _ in range(2)])
+    handle = await ctx.agents.create(dict(sessionId='query-v4', agentOptions=dict(provider='script', model='m')))
+    session = handle.agent.session
+    options = dict(path=str(tmp_path / 'index.sqlite'), openAt='first-search')
+
+    async def assert_query(query, update, offload):
+        visible = await query.readSurface(session.id)
+        assert update in visible['events'] and offload not in visible['events']
+        events = await query.listEvents(session.id)
+        assert events[update['seq']]['surface'] == 'current'
+        assert events[offload['seq']]['surface'] == 'log-only'
+        trace = await query.traceEvent(dict(sessionId=session.id, seq=update['seq']))
+        assert trace['target'] == events[update['seq']]
+        hits = await query.filterEvents(session.id, [dict(kind='text', text='searchneedle')])
+        assert len(hits) == 1
+        assert (await query.searchEvents(dict(sessionId=session.id, query='searchneedle')))['items']
+        found = await query.searchSessions(dict(query='searchneedle'))
+        assert found['items'][0]['header'].id == session.id
+        assert found['items'][0]['header'].version == 4
+        log = await query.readSession(session.id)
+        assert log['events'][offload['seq']] == offload
+
+    try:
+        agent = handle.agent
+        agent.followup(message('with-image', [image('sample'), dict(type='text', text='searchneedle')]))
+        await asyncio.wait_for(agent.whenIdle(), 5)
+        ctx.tools.register(dict(name='added', description='added', parameters={},
+            output=dict(schema=dict(type='string'), render=lambda *_: []), execute=lambda *_: 'ok'))
+        agent.followup(message('with-tool', [dict(type='text', text='next request')]))
+        await asyncio.wait_for(agent.whenIdle(), 5)
+        update = next(event for event in session.events if event['type'] == 'developer/message')
+        selected = next(event['seq'] for event in session.events if event['type'] == 'user/message'
+                        and event['data'].get('id') == 'with-image')
+        assert offloadOldestImages(session, [selected], 1)
+        offload = session.events[-1]
+        query = CurrentSqliteSessionQueryEngine(ctx, options)
+        await assert_query(query, update, offload)
+        await query.close()
+        await session.flush()
+        await handle.dispose()
+        assert ctx.sessions.get(session.id) is None
+
+        # The old index reports the exact storage revision but lacks the current document.
+        old = open_search_database(options['path'], 'wal')
+        try:
+            snapshot = await ctx.sessionPersistence.stat(session.id)
+            old.prepare('INSERT INTO persisted_sessions (id, version, created_at, revision, generation) '
+                        'VALUES (?, ?, ?, ?, ?)').run(session.id, 4, session.header.createdAt, snapshot['revision'], 1)
+        finally:
+            old.close()
+        query = CurrentSqliteSessionQueryEngine(ctx, options)
+        await assert_query(query, update, offload)
+    finally:
+        if ctx.sessions.get(session.id) is not None:
+            await handle.dispose()
+        await ctx.fiber.dispose()
+
+
 @pytest.mark.parametrize('case',CASES,ids=[case['case'] for case in CASES])
 def test_actual_source_query_and_sqlite_handle_journey(case):
     assert json_equal(observe(case),dict(case=case['case'],outcome='value',value=case['expected']))

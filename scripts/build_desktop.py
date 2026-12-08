@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.build_portable import VERSION, build_portable
+from scripts.build_portable import DISTRIBUTION_VERSION, VERSION, build_portable
 from scripts.windows_prerequisites import stage_prerequisites, validate_prerequisites, verify_file
 
 
@@ -227,7 +227,8 @@ def build(args):
     frozen.mkdir()
     for name, data in installer_inputs.items():
         (frozen / name).write_bytes(data)
-    record = dict(schema=1,status='building',version=VERSION,architecture=architecture,tools=tools,sourceInputs=source_inputs,editions=list(editions),
+    record = dict(schema=1,status='building',version=VERSION,distributionVersion=DISTRIBUTION_VERSION,
+                  architecture=architecture,tools=tools,sourceInputs=source_inputs,editions=list(editions),
                   installerInputs={name:hashlib.sha256(data).hexdigest() for name,data in installer_inputs.items()},
                   installationExecuted=False,releaseQualified=False)
     report = output / 'desktop-build.json'
@@ -302,7 +303,7 @@ def build(args):
         compiler = output / 'nsis/nsis-3.13/makensis.exe'
         artifacts = []
         for edition in editions:
-            filename = 'dsh-desktop-' + edition + '-setup-v' + VERSION + '-' + architecture + '.exe'
+            filename = 'dsh-desktop-' + edition + '-setup-v' + DISTRIBUTION_VERSION + '-' + architecture + '.exe'
             definitions = dict(VERSION=VERSION,EDITION=edition,ARCHITECTURE=architecture,OUTPUT=output / filename,
                                PAYLOAD=unpacked,
                                POLICY=frozen / 'prerequisites.ps1',

@@ -15,7 +15,8 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT_DIR)
 DIST_DIR = os.path.join(ROOT_DIR, "dist", "dsh-win7-portable")
 VERSION = "0.2.2"
-ZIP_OUTPUT = os.path.join(ROOT_DIR, "dist", f"dsh-win7-portable-v{VERSION}.zip")
+DISTRIBUTION_VERSION = VERSION + "-r2"
+ZIP_OUTPUT = os.path.join(ROOT_DIR, "dist", f"dsh-win7-portable-v{DISTRIBUTION_VERSION}.zip")
 RIPGREP_VERSION = "14.1.0"
 RIPGREP_MANIFEST_SHA256 = '1e06b8d18d8dd34c0fa6cdebaeb5a4894a38b5377fc12e4af74329797e80e04e'
 RIPGREP_FILES = {
@@ -357,7 +358,7 @@ def assemble_portable(dist_dir, zip_output, runtime_dir=None, ripgrep_source=Non
                 zipf.write(file_path, arcname)
 
     size_mb = os.path.getsize(zip_output) / (1024 * 1024)
-    print(f"[Build Portable] Created Portable Release ZIP v{VERSION}: {zip_output} ({size_mb:.2f} MB)")
+    print(f"[Build Portable] Created Portable Release ZIP v{DISTRIBUTION_VERSION}: {zip_output} ({size_mb:.2f} MB)")
 
 
 def publish_candidate(candidate_dir, candidate_zip, dist_dir, zip_output, backup_root):
@@ -390,9 +391,9 @@ def build_portable(runtime_dir=None, ripgrep_source=None, site_packages=None, ou
         raise ValueError('x86 Portable requires explicit output, Python runtime and compatible site-packages')
     parent = os.path.abspath(output_dir) if output_dir is not None else os.path.dirname(os.path.abspath(DIST_DIR))
     dist_dir = os.path.join(parent, 'dsh-win7-portable') if output_dir is not None else os.path.abspath(DIST_DIR)
-    zip_output = os.path.join(parent, 'dsh-win7-portable-v' + VERSION + '.zip') if output_dir is not None else os.path.abspath(ZIP_OUTPUT)
+    zip_output = os.path.join(parent, 'dsh-win7-portable-v' + DISTRIBUTION_VERSION + '.zip') if output_dir is not None else os.path.abspath(ZIP_OUTPUT)
     if architecture == 'x86':
-        zip_output = os.path.join(parent, 'dsh-win7-portable-v' + VERSION + '-x86.zip')
+        zip_output = os.path.join(parent, 'dsh-win7-portable-v' + DISTRIBUTION_VERSION + '-x86.zip')
     if os.path.dirname(zip_output) != parent or dist_dir == zip_output:
         raise ValueError('Portable directory and ZIP must be distinct siblings')
     for path in (parent, dist_dir, zip_output):

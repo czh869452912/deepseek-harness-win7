@@ -11,7 +11,7 @@ from dsh.core.session.types import SessionHeader
 from dsh.session import tracing
 from dsh.session.cold_read import readColdSessionLog
 from dsh.session.corpus import SessionCorpus
-from dsh.session.format_catalog.message_projections import currentSessionMessageProjections
+from dsh.session.format_catalog.current import installedCurrentSessionProjections
 from dsh.session.icu_collation import locale_compare
 from dsh.session.observation import error_message, failure_value
 from dsh.session.observation_current import CurrentSessionObservationReader
@@ -85,7 +85,7 @@ class CurrentSessionCorpus(SessionCorpus):
 
 
 def analyze_events(session_id, events, format_version=3):
-    fold = partial(foldSurface, projections=currentSessionMessageProjections, format_version=format_version)
+    fold = partial(foldSurface, projections=installedCurrentSessionProjections(format_version), format_version=format_version)
     return tracing.analyze_event_log(session_id, events, fold)
 
 
@@ -114,8 +114,9 @@ class CurrentSessionQueryService(SessionQueryService):
 
     async def readSession(self,session_id):
         loaded=await self._corpus.load(session_id)
+        version = loaded['header'].version
         CurrentSession.create(session_id,loaded['events'],loaded['header'],loaded['inheritedEventCount'],
-                              format_version=loaded['header'].version, projections=currentSessionMessageProjections)
+                              format_version=version, projections=installedCurrentSessionProjections(version))
         return dict(session=copy.deepcopy(loaded['header']),inheritedEventCount=loaded['inheritedEventCount'],
                     events=[snapshotSessionEvent(event,loaded['header'].version) for event in loaded['events']])
 

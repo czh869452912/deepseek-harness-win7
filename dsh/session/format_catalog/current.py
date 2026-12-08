@@ -17,15 +17,18 @@ def validateInstalledCurrentSessionHeader(header, format_version=3):
     CurrentSession.from_restore(header.get('id',UNDEFINED), [], header, SessionLogOffset(0), 'detached', format_version=format_version)
 
 
+def installedCurrentSessionProjections(format_version):
+    if format_version != 4:
+        return ()
+    from .message_projections import currentSessionMessageProjections
+    return currentSessionMessageProjections
+
+
 def validateInstalledCurrentSessionArtifact(artifact, format_version=3):
     require_current(artifact['header'], format_version)
     from dsh.core.session.current_session import CurrentSession
     # This provider brands the cut before the constructor validates seed events.
     cut = SessionLogOffset(artifact['inheritedEventCount'])
-    projections = ()
-    if format_version == 4:
-        from .message_projections import currentSessionMessageProjections
-        projections = currentSessionMessageProjections
     CurrentSession.from_restore(artifact['header'].get('id',UNDEFINED), artifact['events'],
         artifact['header'], cut, 'detached', format_version=format_version,
-        projections=projections)
+        projections=installedCurrentSessionProjections(format_version))

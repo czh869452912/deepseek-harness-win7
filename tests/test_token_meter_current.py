@@ -8,7 +8,9 @@ from scripts.oracles.agent_loop_current_python import execute as units
 from scripts.oracles.agent_machine_current_python import execute as machine
 from scripts.oracles.session_format_python import decode
 from dsh.llm.token_meter_current import CurrentTokenMeter
-from dsh.llm.token_projections_current import CONTEXT_BREAKDOWN
+from dsh.core.session.current_session import CurrentSession
+from dsh.llm.token_projections_current import CONTEXT_BREAKDOWN, CONTEXT_PRESSURE
+from dsh.session.projections import SessionProjectionRegistry
 
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -45,3 +47,27 @@ def test_breakdown_checkpoint_detaches_and_retains_last_nonempty_system():
     restored=definition['stateSchema'](state)
     restored['nodes'][0]['heuristicTokens']=100
     assert state['nodes'][0]['heuristicTokens']==5
+
+
+@pytest.mark.asyncio
+async def test_v4_meter_keeps_empty_developer_positions_and_replays_old_checkpoints():
+    session = CurrentSession.create('developer-meter', format_version=4)
+    for identity, content in [('empty', []), ('removed', [dict(type='tool-removal', toolName='echo')])]:
+        session.append_event('developer/message', dict(turn=1, step=1, message=dict(
+            id=identity, role='developer', source=dict(kind='tool-registry'), content=content)))
+    nodes = CurrentTokenMeter().measure(session)['nodes']
+    assert [node['seq'] for node in nodes] == list(session.surface.nodes)
+    assert nodes[0]['tokens'] == 0 < nodes[1]['tokens']
+    registry = SessionProjectionRegistry(format_version=4)
+    for definition in (CONTEXT_PRESSURE, CONTEXT_BREAKDOWN):
+        await registry.register(definition)
+    old = {
+        'contextPressure': dict(ver=4, seq=1, val=dict(surfaceTokens=0)),
+        'contextBreakdown': dict(ver=4, seq=1, val=CONTEXT_BREAKDOWN['init']({}, 0)),
+    }
+    replayed = registry.restore(old, session.events, 0, session.header)
+    assert replayed == registry.restore({}, session.events, 0, session.header)
+    checkpoints = replayed['checkpoint']
+    assert checkpoints['contextPressure']['val']['surfaceTokens'] == nodes[1]['tokens']
+    assert checkpoints['contextBreakdown']['val']['breakdown']['messageTokens'] == nodes[1]['tokens']
+    assert registry.restore(checkpoints, [], 2, session.header) == replayed

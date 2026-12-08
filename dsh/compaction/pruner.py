@@ -130,14 +130,16 @@ class ToolResultPruner(Service):
             if event['type'] == 'tool/result':
                 candidates.append((seq, event))
         pruned, chars_removed = [], 0
+        v4 = getattr(session, 'format_version', 3) == 4
         for seq, event in candidates:
-            original = event['data']['message']
-            result = original['content'][0]
+            original = session.deriveEventMessage(event) if v4 else event['data']['message']
+            result = original if v4 else original['content'][0]
             content = self.prune_content(result['content'])
             if content is None:
                 continue
             before, after = self.measure_content(result['content']), self.measure_content(content)
-            message = deep_freeze(dict(original, content=[dict(result, content=content)]))
+            replacement_content = content if v4 else [dict(result, content=content)]
+            message = deep_freeze(dict(original, content=replacement_content))
             session.append('compaction/prune', dict(
                 shadowedRange=dict(start=seq, end=seq), shadowedSeqs=[seq],
                 shadowedTokenCount=self.ctx.get('tokenMeter').estimate_message(original)))

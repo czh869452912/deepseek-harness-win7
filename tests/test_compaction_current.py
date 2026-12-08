@@ -1,4 +1,5 @@
 """Current system head survives a real auxiliary LLM call and v3 commit."""
+import asyncio
 import json
 from pathlib import Path
 
@@ -11,6 +12,10 @@ from scripts.oracles.generate_agent_machine_current_cases import response
 from scripts.oracles.agent_machine_current_python import ScriptAdapter
 from scripts.oracles.generate_agent_loop_current_cases import message
 from tests.test_agent_machine_current import mount
+from dsh.core.abort import AbortController
+from dsh.llm.pi_context import to_pi_context
+from scripts.rc022_candidate_fixture import setup
+from scripts.rc022_image_offload_probe import message as human_message
 
 
 CASES=json.loads((Path(__file__).resolve().parents[1]/'scripts/oracles/compaction_current_cases.json').read_text(encoding='utf-8'))
@@ -65,3 +70,89 @@ async def test_pruner_uses_current_surface_coordinates():
         assert replacement['surfaceOp']==dict(op='replace',startSeq=original['seq'],endSeq=original['seq'])
         assert len(replacement['data']['message']['content'][0]['content'][0]['text'])<128
     finally:await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
+async def test_v4_tool_changes_allow_overflow_recovery_and_manual_compaction(tmp_path):
+    class Adapter:
+        def __init__(self):
+            self.requests = []
+            self.overflow = False
+
+        async def resolve_model(self, provider, model, signal=None):
+            return dict(provider=provider, id=model, name=model, toolUpdate='in-history',
+                        context=dict(contextWindow=262144))
+
+        async def stream(self, request):
+            self.requests.append(request)
+            if request.get('purpose') == 'compaction':
+                chunks = response('summary checkpoint')
+            elif len(self.requests) == 1:
+                block = dict(type='tool-call', id='call-echo', name='echo', arguments='{}')
+                chunks = [dict(type='block-start', index=0, blockType='tool-call'),
+                          dict(type='tool-call-delta', index=0, id='call-echo', name='echo', argumentsDelta='{}'),
+                          dict(type='block-end', index=0, block=block),
+                          dict(type='finish', reason=dict(kind='tool-calls'))]
+            elif self.overflow:
+                self.overflow = False
+                chunks = [dict(type='finish', reason=dict(kind='error', failure=dict(
+                    code='CONTEXT_WINDOW_EXCEEDED', message='simulated overflow')))]
+            else:
+                chunks = response()
+            for chunk in chunks:
+                yield chunk
+
+    ctx = await setup(tmp_path, extra=[
+        ('token-meter', {}), ('compaction-tool-result-pruner', dict(thresholdChars=128, headChars=16, tailChars=8)),
+        ('compaction-basic', dict(thresholdRatio=1, retainTokens=96)),
+        ('commands', {}), ('command-compact', {}),
+    ])
+    adapter = Adapter()
+    ctx.llm.registerAdapter(['issue18'], adapter)
+    executed = []
+
+    def register(name):
+        def run(args, execution):
+            executed.append(name)
+            return 'tool output ' * 100
+        return ctx.tools.register(dict(name=name, description=name, parameters=dict(type='object', properties={}),
+            output=dict(schema=dict(type='string'), render=lambda args, value: [dict(type='text', text=value)]), execute=run))
+
+    remove = register('echo')
+    handle = await ctx.agents.create(dict(sessionId='issue18', agentOptions=dict(provider='issue18', model='m')))
+    agent = handle.agent
+    session = agent.session
+    try:
+        async def turn(text):
+            agent.followup(human_message('turn-%s' % session.seq, [dict(type='text', text=text)]))
+            await asyncio.wait_for(agent.whenIdle(), 5)
+            assert session.events[-1]['data']['reason']['kind'] == 'completed'
+
+        await turn('initial facts ' * 500)
+        assert executed == ['echo']
+        pi = to_pi_context(adapter.requests[1])
+        result = next(row for row in pi['messages'] if row['role'] == 'toolResult')
+        assert result['toolCallId'] == 'call-echo' and result['toolName'] == 'echo'
+
+        register('second')
+        await turn('additional facts ' * 500)
+        remove()
+        adapter.overflow = True
+        await turn('retry after removing a tool ' * 500)
+        updates = [event for event in session.events if event['type'] == 'developer/message']
+        assert [event['data']['message']['content'][0]['type'] for event in updates] == [
+            'tool-addition', 'tool-removal']
+        assert any(event['type'] == 'compaction/prune' for event in session.events)
+        assert sum(request.get('purpose') == 'compaction' for request in adapter.requests) == 1
+        retry = adapter.requests[-1]
+        assert any('summary checkpoint' in str(row['content']) for row in retry['messages'])
+        summary = next(request for request in adapter.requests if request.get('purpose') == 'compaction')
+        assert summary['toolHistory']['updates']
+
+        await turn('facts for manual compaction ' * 500)
+        operation = await ctx.commands.execute(agent, '/compact', [], AbortController().signal)
+        assert operation.result['kind'] == 'success' and 'sourceEventSeq' in operation.result
+        assert [node['seq'] for node in ctx.tokenMeter.measure(session)['nodes']] == list(session.surface.nodes)
+    finally:
+        await handle.dispose()
+        await ctx.fiber.dispose()

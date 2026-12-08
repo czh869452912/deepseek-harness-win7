@@ -3,18 +3,13 @@ import copy
 
 from dsh.cordis.json_text import stringify_json
 from dsh.cordis.utils import _js_string_length
-from dsh.core.session.current import SURFACE_EVENT_TYPES
-from dsh.core.session.current_surface import deriveEventMessage
+from dsh.core.session.current_surface import deriveEventMessage, isSurfaceEvent
 from dsh.core.session.current_request_header import canonicalHeader, headerEquals
 from dsh.core.session.json import deep_freeze
 from dsh.llm.assistant_stream import assembleAssistantStream
 from dsh.llm.token_meter import TokenMeter, TokenMeterPlugin, usage_tokens
 from dsh.llm.token_estimate import (estimate_message as old_estimate_message, estimate_content,
     estimate_tools_tokens, estimate_structural_block, ROLE_OVERHEAD, CHARS_PER_TOKEN)
-
-
-def isSurfaceEvent(event):
-    return event['type'] in SURFACE_EVENT_TYPES and 'surfaceOp' in event
 
 
 def estimate_message(message):
@@ -26,8 +21,8 @@ def estimate_message(message):
     return (chars+CHARS_PER_TOKEN-1)//CHARS_PER_TOKEN+ROLE_OVERHEAD
 
 
-def analyze(event):
-    message=deriveEventMessage(event)
+def analyze(event, format_version=3):
+    message = deriveEventMessage(event, format_version=format_version)
     node=dict(seq=event['seq'],heuristicTokens=0 if message is None else estimate_message(message),
               imageStructuralTokens=0,fileStructuralTokens=0,images=[],files=[])
     def collect(blocks):
@@ -41,8 +36,8 @@ def analyze(event):
     return node
 
 
-def plan_surface(nodes,event):
-    node=analyze(event);tokens=node['heuristicTokens'];op=event['surfaceOp']
+def plan_surface(nodes, event, format_version=3):
+    node=analyze(event, format_version);tokens=node['heuristicTokens'];op=event['surfaceOp']
     if op=='append':return node,(len(nodes),len(nodes)),tokens
     positions={item['seq']:index for index,item in enumerate(nodes)}
     first,last=positions.get(op['startSeq']),positions.get(op['endSeq'])
@@ -91,7 +86,9 @@ class CurrentTokenMeter(TokenMeter):
                 raise ValueError('token meter: step/end at seq %s has no matching step/start event' % seq)
             step=None
         node=target=None
-        if isSurfaceEvent(event):node,target,delta=plan_surface(state['surface'],event)
+        format_version = getattr(session, 'format_version', 3)
+        if isSurfaceEvent(event, format_version):
+            node, target, _ = plan_surface(state['surface'], event, format_version)
         if kind=='assistant/message':
             opening=state['stepStart']
             if opening is None or (opening['turn'],opening['step'])!=(data['turn'],data['step']):

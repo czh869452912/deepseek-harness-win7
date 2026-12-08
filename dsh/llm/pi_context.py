@@ -39,6 +39,16 @@ def _user_content(blocks, versions, access):
     return _text(content) if all(block['type'] == 'text' for block in content) else content
 
 
+def _tool_result(result, tool_names, versions, access):
+    content = (_result_text(result['content']) if versions is None else
+               _user_content(result['content'], versions, access))
+    if isinstance(content, str):
+        content = [dict(type='text', text=content or '(no output)')]
+    call_id = result['toolCallId']
+    return dict(role='toolResult', toolCallId=call_id, toolName=tool_names.get(call_id, 'unknown'),
+                content=content, isError=result.get('isError', False), timestamp=0)
+
+
 def _convert(options, history, versions=None, access=None, on_degrade=None):
     messages, tool_names = [], {}
     for message in history:
@@ -51,20 +61,15 @@ def _convert(options, history, versions=None, access=None, on_degrade=None):
             assistant = to_pi_assistant(message, on_degrade)
             tool_names.update({block['id']: block['name'] for block in assistant['content'] if block['type'] == 'toolCall'})
             messages.append(assistant)
+        elif message['role'] == 'tool':
+            messages.append(_tool_result(message, tool_names, versions, access))
         else:
             results = [block for block in blocks if block['type'] == 'tool-result']
             content = (_text(blocks) if versions is None else
                        _user_content([block for block in blocks if block['type'] != 'tool-result'], versions, access))
             if content or not results:
                 messages.append(dict(role='user', content=content, timestamp=0))
-            for result in results:
-                content = (_result_text(result['content']) if versions is None else
-                           _user_content(result['content'], versions, access))
-                if isinstance(content, str):
-                    content = [dict(type='text', text=content or '(no output)')]
-                messages.append(dict(role='toolResult', toolCallId=result['toolCallId'],
-                    toolName=tool_names.get(result['toolCallId'], 'unknown'), content=content,
-                    isError=result.get('isError', False), timestamp=0))
+            messages.extend(_tool_result(result, tool_names, versions, access) for result in results)
     context = dict(messages=messages)
     if 'system' in options:
         context['systemPrompt'] = options['system']
@@ -83,7 +88,7 @@ async def to_pi_context_with_images(options, attachments, resolve_image_access,
     history = options['messages']
     # Reject roles before offloading: a tiny budget must never conceal unsupported input.
     for message in history:
-        if message['role'] != 'user' and any(images(message['content'])):
+        if message['role'] not in ('user', 'tool') and any(images(message['content'])):
             raise LlmError('pi-ai cannot represent an image in an in-history {} message'.format(message['role']), 'UNSUPPORTED_CONTENT')
     limit = float('inf') if max_request_image_bytes is None else max_request_image_bytes
 

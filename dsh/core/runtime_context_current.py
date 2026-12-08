@@ -1,7 +1,7 @@
 """rc.3 durable system-prompt and runtime-context surface decisions."""
 import re
 from dsh.core.runtime_context import SOURCE, CLEARED, _UNSET, is_owned
-from dsh.core.session.current import SURFACE_EVENT_TYPES
+from dsh.core.session.current_surface import isReplacementSurfaceEvent
 from dsh.llm.message import create_system_message, create_user_message
 
 
@@ -76,8 +76,8 @@ class RuntimeContextProjection:
             return
         if event['type'] == 'user/message' and self._is_owned(event['data']):
             self._retained_state = self._state(event)
-        elif (isinstance(self._retained_state, dict) and event['type'] in SURFACE_EVENT_TYPES
-              and isinstance(event.get('surfaceOp'), dict)
+        elif (isinstance(self._retained_state, dict)
+              and isReplacementSurfaceEvent(event, getattr(self.session, 'format_version', 3))
               and self._retained_state['seq'] in event.get('sourceEventSeqs', [])):
             self._retained_state = None
 

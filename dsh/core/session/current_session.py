@@ -6,8 +6,8 @@ the active profile is switched only after its writer and consumers are ready.
 import time
 
 from dsh.core.session.session import Session, SessionStore
-from dsh.core.session.current import assertSessionEventEnvelope, validateSessionEventData, SURFACE_EVENT_TYPES, V4_SURFACE_EVENT_TYPES, safe
-from dsh.core.session.current_surface import CurrentSurfaceManager
+from dsh.core.session.current import assertSessionEventEnvelope, validateSessionEventData, safe
+from dsh.core.session.current_surface import CurrentSurfaceManager, isSurfaceEligibleType
 from dsh.core.session.current_request_header import foldRequestHeader
 from dsh.core.session.json import UNDEFINED, walk_json_value, deep_freeze
 from dsh.core.session.types import validate_session_header, SessionLogOffset, SessionId, SessionForkError
@@ -136,8 +136,8 @@ class CurrentSession(Session):
     toolHistory = tool_history
 
     def append_event(self, event_type, data):
-        eligible = V4_SURFACE_EVENT_TYPES if self.format_version == 4 else SURFACE_EVENT_TYPES
-        return self.append(event_type,data,surface_op='append' if event_type in eligible else None)
+        operation = 'append' if isSurfaceEligibleType(event_type, self.format_version) else None
+        return self.append(event_type, data, surface_op=operation)
 
     def append_assistant_message(self, *args, **kwargs):
         kwargs.setdefault('stream',[])

@@ -31,11 +31,24 @@ def provenance(event, shadowed):
         raise ValueError('surface replace: sourceEventSeqs must include every shadowed surface node; missing ' + ', '.join(str(seq) for seq in missing))
 
 
+def isSurfaceEligibleType(kind, format_version=3):
+    eligible = V4_SURFACE_EVENT_TYPES if format_version == 4 else SURFACE_EVENT_TYPES
+    return kind in eligible
+
+
+def isSurfaceEvent(event, format_version=3):
+    return (isSurfaceEligibleType(event['type'], format_version)
+            and event.get('surfaceOp', UNDEFINED) is not UNDEFINED)
+
+
+def isReplacementSurfaceEvent(event, format_version=3):
+    return isSurfaceEvent(event, format_version) and event['surfaceOp'] != 'append'
+
+
 def validateSurfaceMetadata(event, format_version=3):
     kind = event['type']
-    eligible = V4_SURFACE_EVENT_TYPES if format_version == 4 else SURFACE_EVENT_TYPES
     known = V4_SESSION_EVENT_TYPES if format_version == 4 else KNOWN_SESSION_EVENT_TYPES
-    if kind not in eligible:
+    if not isSurfaceEligibleType(kind, format_version):
         if kind not in known and event.get('ignorable') is True:
             return None
         for key in ('surfaceOp', 'sourceEventSeqs'):

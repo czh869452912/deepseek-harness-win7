@@ -81,7 +81,11 @@ globalThis.__marketIndex={openSearch:()=>selection=>{
 
 @pytest.mark.asyncio
 async def test_lifetime_abort_and_operation_deadline_reap_shared_process(monkeypatch):
-    monkeypatch.setattr(search, 'market_bootstrap', lambda: 'globalThis.__marketIndex={openSearch:()=>()=>new Promise(()=>{})};')
+    monkeypatch.setattr(search, 'market_bootstrap', lambda: '''
+globalThis.__marketIndex = {
+    openSearch: () => selection => selection.text === 'ready' ? ['ready'] : new Promise(() => {}),
+};
+''')
     controller = AbortController(); pool = search.MarketSearchWorker(controller.signal)
     reason = RuntimeError('owner lifetime ended')
     task = asyncio.create_task(pool.select(URL, document(count=0), {}))
@@ -91,9 +95,15 @@ async def test_lifetime_abort_and_operation_deadline_reap_shared_process(monkeyp
     assert caught.value is reason
     await pool.dispose()
     assert pool.worker.process.returncode is not None and not pool.jobs
-    timed = search.MarketSearchWorker(AbortController().signal, timeout=.05)
-    with pytest.raises(JavaScriptRuntimeError, match='operation deadline'):
-        await timed.select(URL, document(count=0), {})
+    timed = search.MarketSearchWorker(AbortController().signal)
+    try:
+        doc = document(count=0)
+        assert await timed.select(URL, doc, dict(text='ready')) == ['ready']
+        timed.timeout = .05
+        with pytest.raises(JavaScriptRuntimeError, match='operation deadline'):
+            await timed.select(URL, doc, {})
+    finally:
+        await timed.dispose()
     assert timed.closed and timed.worker.process.returncode is not None and not timed.jobs
 
 

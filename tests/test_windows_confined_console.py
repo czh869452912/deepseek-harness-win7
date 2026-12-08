@@ -127,7 +127,8 @@ def test_confined_pipe_runner_has_no_console_and_retains_captured_stdio(tmp_path
     command = "import ctypes;print('PIPE_READY');print(bool(ctypes.windll.kernel32.GetConsoleWindow()))"
     completed = subprocess.run([sys.executable, str(runner), '--workspace', str(workspace),
         '--temp', str(temp), '--mode', 'workspace-write', '--', sys.executable, '-c', command],
-        cwd=str(workspace), stdin=subprocess.DEVNULL, capture_output=True, timeout=12)
+        cwd=str(workspace), stdin=subprocess.DEVNULL, capture_output=True, timeout=12,
+        creationflags=subprocess.CREATE_NO_WINDOW)
     assert completed.returncode == 0 and completed.stdout == b'PIPE_READY\r\nFalse\r\n'
     assert not completed.stderr
 

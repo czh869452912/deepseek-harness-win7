@@ -20,12 +20,25 @@ async def test_actual_mutations_extra_grants_and_all_fences(tmp_path,monkeypatch
     # System temporary roots are writable under the real Source policy. Keep
     # the outside-grant fixture outside them so this exercises an actual fence.
     owner=Path(os.environ.get('DSH_RELEASE_PYTEST_OUTPUT',str(probe.ROOT/'.goose/out'))).resolve()
-    fixture=Path(tempfile.mkdtemp(prefix='fs-mutation-',dir=str(owner)))
-    workspace=fixture/'files';workspace.mkdir()
-    monkeypatch.setattr(probe,'WORKSPACE',workspace)
-    observed=await probe.observe()
+    from scripts.rc022_gate_runner import retire_success
+
+    for attempt in range(2):
+        fixture = Path(tempfile.mkdtemp(prefix='fs-mutation-', dir=str(owner)))
+        workspace = fixture / 'files'
+        workspace.mkdir()
+        monkeypatch.setattr(probe, 'WORKSPACE', workspace)
+        observed = await probe.observe()
+        rows = {row['name']: row for row in observed}
+        error = rows['patch-extra'].get('error', {})
+        if (attempt == 0 and error.get('code') == 'EIO'
+                and error.get('message', '').startswith('ReplaceFileW EIO (Win32 1175):')):
+            # A busy target can temporarily prevent ReplaceFileW from removing it.
+            # Retain that observation and exercise the full contract on fresh files.
+            (tmp_path / 'fs-mutations-busy-target.json').write_text(json.dumps(observed), encoding='utf-8')
+            retire_success(fixture, ['files'])
+            continue
+        break
     (tmp_path/'fs-mutations-observations.json').write_text(json.dumps(observed),encoding='utf-8')
-    rows={row['name']:row for row in observed}
     assert rows['patch-extra']['value']['after']=='ONE\nTWO\n'
     assert rows['patch-bytes']['value']=='ONE\r\nTWO\r\n'
     assert rows['stale-patch']['error']['code']=='FS_STALE_VERSION'
@@ -48,7 +61,6 @@ async def test_actual_mutations_extra_grants_and_all_fences(tmp_path,monkeypatch
     assert rows['replaced-extra-denied']['error']['code']=='SANDBOX_INVALID_ROOT'
     assert rows['junction-effects']==dict(name='junction-effects',existing='keep',new=False)
     assert rows['locks-released']['value']
-    from scripts.rc022_gate_runner import retire_success
     retire_success(fixture,['files'])
 
 

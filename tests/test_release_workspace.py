@@ -21,6 +21,7 @@ def test_regression_can_collect_all_failures_without_restarting_the_gate(tmp_pat
         command[3] = str(fixture)
         assert command[4:6] == ['-p', 'scripts.release_pytest_collection']
         del command[4:6]
+        command.append('--rootdir=' + str(fixture.parent))
         return original_run(command, name, selected_output, **arguments)
     monkeypatch.setattr(gate, 'run', execute)
     with pytest.raises(RuntimeError, match='pytest failed'):

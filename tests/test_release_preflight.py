@@ -145,7 +145,7 @@ def test_candidate_failure_retains_both_previous_artifacts(tmp_path, monkeypatch
     dist = parent / 'dsh-win7-portable'
     dist.mkdir(parents=True)
     (dist / 'previous').write_bytes(b'old directory')
-    archive = parent / ('dsh-win7-portable-v' + BUILD.VERSION + '.zip')
+    archive = parent / ('dsh-win7-portable-v' + BUILD.DISTRIBUTION_VERSION + '.zip')
     archive.write_bytes(b'old zip')
     def assemble(directory, output, *args):
         Path(directory).mkdir()
@@ -181,7 +181,7 @@ def test_failed_publication_rollback_keeps_recoverable_backup(tmp_path, monkeypa
     dist = parent / 'dsh-win7-portable'
     dist.mkdir(parents=True)
     (dist / 'previous').write_bytes(b'old directory')
-    archive = parent / ('dsh-win7-portable-v' + BUILD.VERSION + '.zip')
+    archive = parent / ('dsh-win7-portable-v' + BUILD.DISTRIBUTION_VERSION + '.zip')
     archive.write_bytes(b'old zip')
     def assemble(directory, output, *args):
         Path(directory).mkdir()

@@ -1,6 +1,8 @@
 """Current system head survives a real auxiliary LLM call and v3 commit."""
 import asyncio
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,8 @@ from scripts.oracles.agent_machine_current_python import ScriptAdapter
 from scripts.oracles.generate_agent_loop_current_cases import message
 from tests.test_agent_machine_current import mount
 from dsh.core.abort import AbortController
+from dsh.cordis.environment import LaunchEnvironmentSnapshot
+from dsh.llm.pi_adapter import PiAiAdapter, native_profiles
 from dsh.llm.pi_context import to_pi_context
 from scripts.rc022_candidate_fixture import setup
 from scripts.rc022_image_offload_probe import message as human_message
@@ -156,3 +160,89 @@ async def test_v4_tool_changes_allow_overflow_recovery_and_manual_compaction(tmp
     finally:
         await handle.dispose()
         await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('window', 'expected_calls'), [
+    (32768, ['reply', 'reply', 'summary', 'reply']),
+    (65536, ['reply', 'reply', 'reply']),
+], ids=['32k-compacts', '64k-keeps-history'])
+async def test_v4_custom_window_triggers_pressure_compaction_after_tool_addition(tmp_path, window, expected_calls):
+    model = 'pressure-model'
+    sampled_input = 27000
+    checkpoint = 'compaction checkpoint'
+    calls = []
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            history = [row.get('content') for row in body['messages']]
+            summary = any('acting as a compaction engine' in str(content) for content in history)
+            prompt_tokens = sampled_input if len(calls) == 1 else 1000
+            calls.append(dict(kind='summary' if summary else 'reply', history=history))
+            frames = [
+                dict(model=model, choices=[dict(index=0, finish_reason='stop',
+                    delta=dict(content=checkpoint if summary else 'answer'))]),
+                dict(model=model, choices=[], usage=dict(prompt_tokens=prompt_tokens,
+                    completion_tokens=1, total_tokens=prompt_tokens + 1)),
+            ]
+            stream = ''.join('data: ' + json.dumps(frame) + '\n\n' for frame in frames)
+            payload = (stream + 'data: [DONE]\n\n').encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Gateway)
+    worker = threading.Thread(target=lambda: server.serve_forever(poll_interval=.01), daemon=True)
+    worker.start()
+    ctx = adapter = handle = None
+    try:
+        ctx = await setup(tmp_path, extra=[('compaction-basic', {}), ('token-meter', {})])
+        ctx.set_service('launchEnvironment', LaunchEnvironmentSnapshot([
+            dict(source='process', values=dict(ISSUE18_TEST_KEY='fixture'))]))
+        profiles = native_profiles(dict(providers=dict(gateway=dict(
+            api='openai-completions', baseURL='http://127.0.0.1:{}'.format(server.server_port),
+            apiKeyEnv='ISSUE18_TEST_KEY', models=[dict(id=model, contextWindow=window, maxTokens=1024)]))))
+        adapter = PiAiAdapter(ctx, profiles, durable_image_offload=True)
+        ctx.llm.registerAdapter(['gateway'], adapter)
+        handle = await ctx.agents.create(dict(sessionId='pressure', agentOptions=dict(provider='gateway', model=model)))
+        agent = handle.agent
+        session = agent.session
+
+        async def turn(identity, text):
+            agent.followup(human_message(identity, [dict(type='text', text=text)]))
+            await asyncio.wait_for(agent.whenIdle(), 8)
+            assert session.events[-1]['data']['reason']['kind'] == 'completed'
+
+        await turn('older', 'older facts ' * 3000)
+        ctx.tools.register(dict(name='added', description='added', parameters={},
+            output=dict(schema=dict(type='string'), render=lambda *_: []), execute=lambda *_: 'ok'))
+        await turn('recent', 'recent facts ' * 2400)
+        assert any(event['type'] == 'developer/message' for event in session.events)
+        assert [call['kind'] for call in calls] == ['reply', 'reply']
+        assert ctx.tokenMeter.measure(session)['totalTokens'] == sampled_input + 1
+
+        await turn('next', 'next question')
+        assert [call['kind'] for call in calls] == expected_calls
+        summaries = [event for event in session.events if event['type'] == 'compaction/summary']
+        assert len(summaries) == expected_calls.count('summary')
+        last_history = str(calls[-1]['history'])
+        assert (checkpoint in last_history) == bool(summaries)
+        assert ('older facts' in last_history) == (not summaries)
+    finally:
+        try:
+            if handle is not None:
+                await handle.dispose()
+            if adapter is not None:
+                await adapter.close()
+            if ctx is not None:
+                await ctx.fiber.dispose()
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join()

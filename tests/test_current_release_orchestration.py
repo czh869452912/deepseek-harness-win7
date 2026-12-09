@@ -124,9 +124,11 @@ def test_current_gate_smokes_and_extracts_the_same_fresh_archive(tmp_path, monke
     monkeypatch.setattr(gate.retained, 'validate_regression', lambda path: {})
     def source_lane(*args):
         assert args[2] == tmp_path / 'source-test-node.exe'
+        events.append('source')
         return []
     def paired_lane(*args):
         assert args[2] == node
+        events.append('paired')
         return []
     monkeypatch.setattr(gate.lanes, 'source_lane', source_lane)
     monkeypatch.setattr(gate.lanes, 'paired_lane', paired_lane)
@@ -136,11 +138,12 @@ def test_current_gate_smokes_and_extracts_the_same_fresh_archive(tmp_path, monke
     if damage == 'changed-archive':
         with pytest.raises(ValueError, match='Frozen built archive changed'):
             gate.verify(args, output)
-        assert events == ['browser-semantics', 'build-x64', 'regression']
+        assert events == ['browser-semantics', 'build-x64', 'source', 'paired', 'regression']
     else:
         result = gate.verify(args, output)
         assert result['result'] == 'passed' and result['inputs_unchanged']
-        assert events == ['browser-semantics', 'build-x64', 'regression', 'extracted-x64', 'build-x86', 'extracted-x86']
+        assert events == ['browser-semantics', 'build-x64', 'source', 'paired', 'regression',
+                          'extracted-x64', 'build-x86', 'extracted-x86']
 
 
 @pytest.mark.parametrize('damage', ['none', 'changed-original'])

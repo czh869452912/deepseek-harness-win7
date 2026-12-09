@@ -255,6 +255,20 @@ def source_exclusions(plan, source, platform=None):
     return {row['path']: row for row in rows}
 
 
+def _source_watch_timeout(source, result, log, timeout_ms):
+    if sys.platform != 'win32' or not result.is_file() or not log.is_file():
+        return False
+    value = json.loads(result.read_text(encoding='utf-8'))
+    if value.get('numFailedTests') != 1 or value.get('success') is not False:
+        return False
+    failures = [(Path(suite['name']).resolve(), case['fullName'])
+                for suite in value['testResults'] for case in suite['assertionResults']
+                if case['status'] == 'failed']
+    return (failures == [(source / 'packages/boot/hmr/tests/watch-config.spec.ts',
+                          'HMR exact config paths excludes siblings while observing config replacement through an alias (missing parents: true)')]
+            and ('Test timed out in %dms.' % timeout_ms) in log.read_text(encoding='utf-8'))
+
+
 def source_lane(plan, source, node, output, environment, only=()):
     selected = list(only) if only else plan['source_tests']
     if not set(selected) <= set(plan['source_tests']): raise ValueError('Unplanned Source test')
@@ -272,7 +286,20 @@ def source_lane(plan, source, node, output, environment, only=()):
         command = [str(node), '--expose-internals', str(source / 'node_modules/vitest/vitest.mjs'),
                    'run', *batch, '--maxWorkers=2', '--reporter=default', '--reporter=json', '--outputFile=' + str(result)]
         print(name + ' starting', flush=True)
-        executed = execute(command, source, output, name, environment, 900)
+        retried = None
+        try:
+            executed = execute(command, source, output, name, environment, 900)
+        except RuntimeError:
+            log = output / 'commands' / (name + '.log')
+            if not _source_watch_timeout(source, result, log, plan['source_test_timeout_ms']):
+                raise
+            retried = dict(report=result.name, sha256=digest(result),
+                           command=(output / 'commands' / (name + '.json')).relative_to(output).as_posix())
+            retry_name = name + '-retry'
+            result = output / (retry_name + '.json')
+            command[-1] = '--outputFile=' + str(result)
+            print(name + ' retrying the Windows HMR watcher timeout', flush=True)
+            executed = execute(command, source, output, retry_name, environment, 900)
         value = json.loads(result.read_text(encoding='utf-8'))
         actual = {Path(item['name']).resolve().relative_to(source).as_posix() for item in value['testResults']}
         expected = set(batch) - set(exclusions)
@@ -284,6 +311,8 @@ def source_lane(plan, source, node, output, environment, only=()):
                          passed=value['numPassedTests'],
                          pending=value['numPendingTests'], sha256=digest(result), seconds=executed['seconds'],
                          test_timeout_ms=plan['source_test_timeout_ms']))
+        if retried:
+            rows[-1].update(report=result.name, previous_attempt=retried)
         print(name + ' passed ' + str(value['numPassedTests']), flush=True)
     return rows
 

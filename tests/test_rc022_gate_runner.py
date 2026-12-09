@@ -138,6 +138,51 @@ def test_source_lane_uses_pinned_upstream_budget_and_keeps_failure_diagnostics(t
     assert environment == dict(DSH_COVERAGE_TEST_TIMEOUT_MS='1')
 
 
+@pytest.mark.parametrize('failure', ['timeout', 'assertion', 'timeout-twice'])
+def test_source_retries_only_the_observed_windows_watcher_timeout(tmp_path, monkeypatch, failure):
+    source = tmp_path / 'source'
+    case = 'packages/boot/hmr/tests/watch-config.spec.ts'
+    spec = source / case
+    spec.parent.mkdir(parents=True)
+    spec.touch()
+    output = tmp_path / 'out'
+    (output / 'commands').mkdir(parents=True)
+    monkeypatch.setattr(gate.sys, 'platform', 'win32')
+    monkeypatch.setattr(gate, 'source_exclusions', lambda *_: {})
+    attempts = []
+
+    def execute(command, cwd, output, name, env, timeout):
+        attempts.append(name)
+        failed = len(attempts) == 1 or failure == 'timeout-twice'
+        report = Path(command[-1].split('=', 1)[1])
+        observation = dict(success=not failed, numFailedTests=int(failed), numPassedTests=int(not failed),
+                           numPendingTests=0, testResults=[dict(name=str(spec), assertionResults=[])])
+        if failed:
+            observation['testResults'][0]['assertionResults'].append(dict(status='failed',
+                fullName='HMR exact config paths excludes siblings while observing config replacement through an alias (missing parents: true)'))
+        report.write_text(json.dumps(observation), encoding='utf-8')
+        (output / 'commands' / (name + '.log')).write_text(
+            'Error: Test timed out in 30000ms.' if failure != 'assertion' else 'AssertionError',
+            encoding='utf-8')
+        if failed:
+            raise RuntimeError('Process failed: ' + name)
+        return dict(seconds=1)
+
+    monkeypatch.setattr(gate, 'execute', execute)
+    plan = dict(source_tests=[case], source_test_timeout_ms=30000)
+    if failure == 'timeout':
+        row, = gate.source_lane(plan, source, tmp_path / 'node', output, {})
+        assert row['report'] == 'source-001-retry.json'
+        assert row['previous_attempt']['sha256'] == gate.digest(output / 'source-001.json')
+        assert row['sha256'] == gate.digest(output / row['report'])
+    else:
+        with pytest.raises(RuntimeError, match='Process failed'):
+            gate.source_lane(plan, source, tmp_path / 'node', output, {})
+    expected = ['source-001'] if failure == 'assertion' else ['source-001', 'source-001-retry']
+    assert attempts == expected
+    assert json.loads((output / 'source-001.json').read_text(encoding='utf-8'))['numFailedTests'] == 1
+
+
 @pytest.mark.parametrize('version', ['v24.9.0', 'v24.13.1', 'v25.0.0'])
 def test_source_test_runtime_is_distinct_and_pinned(tmp_path, monkeypatch, version):
     node = tmp_path / 'node.exe'; node.write_bytes(b'actual selected executable')

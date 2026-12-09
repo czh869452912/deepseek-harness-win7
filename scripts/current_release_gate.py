@@ -228,17 +228,17 @@ def verify(args, output):
         environment['DSH_TEST_PORTABLE_ROOT'] = str(build64 / 'dsh-win7-portable')
         report['stages']['build-x64'] = dict(status='passed', archive=archive64)
         checkpoint()
+        for lane in ['source', 'paired']:
+            destination = output / lane; destination.mkdir()
+            if lane == 'source': rows = lanes.source_lane(plan, source, test_node, destination, environment)
+            else: rows = lanes.paired_lane(plan, source, node, browser108, destination, environment)
+            report['stages'][lane] = dict(status='passed', rows=rows); checkpoint()
         # The complete Python collection belongs to this one gate, with no
         # duplicate full pytest pass scheduled immediately beforehand.
         regression = prepare_regression(output, before)
         retained.run_python_regression(sys.executable, regression, environment, timeout=args.regression_timeout, maxfail=0)
         report['stages']['regression'] = dict(status='passed', **retained.validate_regression(regression / 'pytest.xml'))
         checkpoint()
-        for lane in ['source', 'paired']:
-            destination = output / lane; destination.mkdir()
-            if lane == 'source': rows = lanes.source_lane(plan, source, test_node, destination, environment)
-            else: rows = lanes.paired_lane(plan, source, node, browser108, destination, environment)
-            report['stages'][lane] = dict(status='passed', rows=rows); checkpoint()
         archives = {}
         for architecture, (runtime, site) in runtimes.items():
             if architecture == 'x64':

@@ -161,6 +161,13 @@ class SessionProjectionCache:
             state[1] = asyncio.get_running_loop().call_later(
                 self.config["writeIntervalMs"] / 1000, lambda: self._schedule(self.write(session)))
 
+    async def prepare_close(self, session):
+        # A delayed write must not start while the writer is closing but
+        # the session is still published. Detach takes the final checkpoint.
+        self._clean(session)
+        await self.drain(session)
+        self._clean(session)
+
     async def drain(self, session=None):
         if session is not None:
             while self.writes.get(session):

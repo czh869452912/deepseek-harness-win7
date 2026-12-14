@@ -201,7 +201,7 @@ async def test_teardown_aggregates_scope_and_durability_failures_without_registr
 
 
 @pytest.mark.asyncio
-async def test_retirement_joins_only_its_admitted_checkpoint_flush(tmp_path, caplog):
+async def test_retirement_joins_only_its_admitted_checkpoint_flush(tmp_path, caplog, monkeypatch):
     from dsh.storage.hub import StoragePlugin
     from dsh.storage.plugins import StorageJsonPlugin, StorageDomainPlugin
     from dsh.session.projection_cache_current import CurrentSessionProjectionCachePlugin
@@ -223,6 +223,17 @@ async def test_retirement_joins_only_its_admitted_checkpoint_flush(tmp_path, cap
         await release[session.id].wait()
     remove = ctx.on('session/flush', barrier)
     writes = [cache.write(handle.agent.session) for handle in (first, other)]
+    first.agent.session.append('session/title', dict(title='last', source='manual'))
+    timer = cache.dirty[first.agent.session][1]
+    writer = persistence.tracker.writers['first']
+    original_close = writer.close
+    observed = []
+
+    async def close():
+        observed.append(timer.cancelled())
+        await original_close()
+
+    monkeypatch.setattr(writer, 'close', close)
     closing = None
     try:
         await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered.values())), 2)
@@ -232,6 +243,7 @@ async def test_retirement_joins_only_its_admitted_checkpoint_flush(tmp_path, cap
         assert persistence.tracker.writers['first']._closing is None
         release['first'].set()
         await asyncio.wait_for(closing, 2)
+        assert observed == [True]
         assert not writes[1].done()
         assert ctx.get('sessions').get('first') is None
         assert ctx.get('sessions').get('other') is other.agent.session

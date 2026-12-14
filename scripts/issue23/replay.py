@@ -74,10 +74,74 @@ def wait(test, timeout=60):
     raise TimeoutError(getattr(test, "__name__", "operation"))
 
 
+def interactions(ev, call, click, press, esc, shot, result, data):
+    checks = result["checks"] = []
+
+    def verify(name, expression):
+        try:
+            wait(lambda: ev(expression), 8)
+        except TimeoutError:
+            shot("-failure")
+            raise RuntimeError("Failed interaction: " + name)
+        checks.append(name)
+
+    ev("""document.querySelector('[data-turn-process="140"]').click()""")
+    verify("process", "document.querySelector('[data-process-activity=read]')?.getClientRects().length")
+    ev("document.querySelector('[data-process-activity=read]').click()")
+    row = "document.querySelector('[data-tool=read][data-state=ok] [data-disclosure-row]')"
+    verify("read", row + "?.innerText.includes('audit.txt')")
+    ev(row + ".focus()")
+    press("Enter", "Enter", 13)
+    verify("details", "document.body.innerText.includes('issue23 sample details')")
+    shot("-tool")
+    press("Enter", "Enter", 13)
+    verify("collapse", row + ".getAttribute('aria-expanded')==='false'")
+    steering = "document.querySelector('[data-chat-flow-kind=steering][data-dsh-host-slot-start]" \
+               "[data-dsh-host-slot-batch][data-dsh-host-earlier-message]')"
+    verify("steering", steering + "?.innerText.includes('Check details')")
+    call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)
+    opacity = "getComputedStyle(" + steering + ".querySelector('[data-clock]')).opacity"
+    verify("hidden", opacity + "==='0'")
+    ev(steering + """.querySelector('button[aria-label="Copy"]').focus()""")
+    verify("focus", opacity + "==='1'")
+    ev("document.querySelector('[data-composer-input]').focus()")
+    verify("blur", opacity + "==='0'")
+    click("Account menu")
+    verify("account", """[...document.querySelectorAll('[role=menuitem]')].some(e=>{
+        if(!e.textContent.includes('Settings')||!e.getClientRects().length)return false;
+        const b=e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)) &&
+            !e.getAnimations({subtree:true}).some(a=>a.playState==='running')})""")
+    time.sleep(0.35)
+    click("Settings")
+    modal = "document.querySelector('[data-shortcut-modal=settings] nav')"
+    verify("settings", "!!" + modal)
+    shot("-settings")
+    esc()
+    verify("close", "!" + modal)
+    for scheme in ("dark", "light"):
+        call("Emulation.setEmulatedMedia", features=[dict(name="prefers-color-scheme", value=scheme)])
+        verify(scheme, "getComputedStyle(document.documentElement).colorScheme===" + json.dumps(scheme))
+        shot("-" + scheme)
+    click("Plugins")
+    discover = "document.body.innerText.split('\\n').includes('Discover')"
+    verify("discover", discover)
+    for action in ("disable", "enable"):
+        (data / action).touch()
+        verify(action, ("!" if action == "disable" else "") + discover)
+    click("Discover")
+    verify("remounted", "document.body.innerText.includes('Add index source')")
+    shot("-plugins")
+    click("Audit session")
+    verify("return", "document.body.innerText.includes('Audit assistant reply')")
+
+
 def run(args):
     mode = args.mode
     data = args.out.resolve()
     data.mkdir(parents=True)
+    if args.interactions:
+        (data / "interactions").touch()
     result = {
         "mode": mode,
         "page": args.page,
@@ -391,6 +455,12 @@ def run(args):
 
         time.sleep(0.6)
         result["start"] = snap()
+        if args.interactions:
+            interactions(ev, call, click, press, esc, shot, result, data)
+            end = result["end"] = snap()
+            if end["errors"] or end["color"]["errors"] or end["anchor"].get("error"):
+                raise RuntimeError("Interaction errors")
+            return
         pair(-2)
         pair(-1)
         time.sleep(0.3)
@@ -463,12 +533,15 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=18300)
     parser.add_argument("--page", choices=["default", "full"], default="default")
     parser.add_argument("--electron", type=Path)
+    parser.add_argument("--interactions", action="store_true", help="Check controls instead of timing a stream")
     parser.add_argument(
         "--isolated-vm",
         action="store_true",
         help="Allow unsandboxed Chromium only in a disposable offline guest",
     )
     args = parser.parse_args()
+    if args.interactions and args.page != "default":
+        parser.error("Interaction checks use their own default-page fixture")
     if args.mode == "desktop" and not args.electron:
         parser.error("Desktop requires --electron")
     run(args)

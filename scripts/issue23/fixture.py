@@ -49,7 +49,31 @@ class Replay:
         yield {"type": "finish", "reason": {"kind": "stop"}}
 
 
-def history(ctx, sid):
+def tool_and_steering(session, turn):
+    args = json.dumps({"path": "audit.txt"})
+    call = dict(type="tool-call", id="sample", name="read", arguments=args)
+    session.append_assistant_message(
+        dict(id="history-tool", role="assistant", content=[call],
+             source=dict(kind="model", provider="fixture", model="test-model")),
+        turn=turn, step=1, stream=[],
+    )
+    session.append("tool/call", dict(turn=turn, step=1, callId="sample", name="read", arguments=args))
+    result = dict(id="fixture-result", role="tool", toolCallId="sample", isError=False,
+                  source=dict(kind="tool", callId="sample"),
+                  content=[dict(type="text", text="issue23 sample details")])
+    session.append("tool/result", dict(turn=turn, step=1, toolCallId="sample", name="read", message=result),
+                   surface_op="append")
+    session.append("step/end", {"turn": turn, "step": 1})
+    session.append("step/start", {"turn": turn, "step": 2})
+    msg = dict(id="audit-steer", role="user", source=dict(kind="user"),
+               content=[dict(type="text", text="Check details")])
+    for inserted, removed in [([msg], 0), ([], 1)]:
+        session.append("agent/inbox/spliced", dict(target="next-step", start=0,
+                                                  inserted=inserted, removedCount=removed))
+    session.append_user_message("Check details", message_id=msg["id"])
+
+
+def history(ctx, sid, interactions=False):
     # Detached preparation lets the agent and all projections see the same seed.
     from dsh.core.session.current_session import CurrentSession
 
@@ -71,6 +95,10 @@ def history(ctx, sid):
                     "contextWindow": 8192,
                 },
             )
+        step = 1
+        if interactions and turn == 140:
+            tool_and_steering(session, turn)
+            step = 2
         text = "Audit assistant reply" if turn == 141 else "Synthetic response %03d" % turn
         session.append_assistant_message(
             {
@@ -80,10 +108,10 @@ def history(ctx, sid):
                 "source": {"kind": "model", "provider": "fixture", "model": "test-model"},
             },
             turn=turn,
-            step=1,
+            step=step,
             stream=[],
         )
-        session.append("step/end", {"turn": turn, "step": 1})
+        session.append("step/end", {"turn": turn, "step": step})
         session.append("turn/end", {"turn": turn, "reason": {"kind": "completed"}})
     return session.snapshot_events()
 
@@ -104,7 +132,7 @@ async def seed(ctx, out):
             "agentOptions": api.agent_options(),
             "meta": {"cwd": str(workspace), "agentPreset": composition["agentPreset"]},
             "setup": composition["setup"],
-            "seed": history(ctx, sid),
+            "seed": history(ctx, sid, (out / "interactions").exists()),
             "inheritedEventCount": 0,
         }
     )
@@ -119,6 +147,17 @@ async def seed(ctx, out):
     if agent.phase["kind"] != "idle" or state != [141, 141]:
         raise RuntimeError("Unexpected agent and session boundaries {!r}".format(state))
     (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+async def toggle_market(ctx, out):
+    for action in ("disable", "enable"):
+        while not (out / action).exists():
+            if (out / "stop").exists():
+                return
+            await asyncio.sleep(0.1)
+        entry = next(row for row in ctx.loader.entries()
+                     if row.options["name"] == "@deepseek-ai/dsh-client-ui-plugin-market")
+        await entry.update({"disabled": action == "disable"}, force=True)
 
 
 async def web(out):
@@ -139,6 +178,8 @@ async def web(out):
         tmp = out / "ready.tmp"
         tmp.write_text(json.dumps({"url": url}), encoding="utf-8")
         tmp.replace(ready)
+        if (out / "interactions").exists():
+            await toggle_market(ctx, out)
         while not (out / "stop").exists():
             await asyncio.sleep(0.2)
     finally:
@@ -153,9 +194,15 @@ def desktop(out):
     launch = process.run_desktop_host
 
     async def start(profile_dir):
+        if (out / "interactions").exists():
+            init_profile(str(profile_dir), ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
+                                           "@deepseek-ai/dsh-experimental-plugin-market-bundle"])
         runtime = await launch(profile_dir)
         try:
             await seed(runtime.ctx, out)
+            if (out / "interactions").exists():
+                task = asyncio.create_task(toggle_market(runtime.ctx, out))
+                runtime.ctx.effect(lambda: task.cancel)
             return runtime
         except BaseException:
             await runtime.close()

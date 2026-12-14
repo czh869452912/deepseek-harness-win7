@@ -1,8 +1,27 @@
 """The benchmark must reject partial observations before computing tails."""
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
+from scripts.issue23.fixture import history
 from scripts.issue23.report import stats, summarize, validate
+
+
+def test_interaction_history_is_opt_in_and_preserves_turn_boundary():
+    ctx = SimpleNamespace(sessions=SimpleNamespace(format_version=3, messageProjections=[]))
+    plain = history(ctx, "a")
+    expanded = history(ctx, "b", interactions=True)
+    for rows in (plain, expanded):
+        assert [e["data"]["turn"] for e in rows if e["type"] == "turn/end"] == list(range(1, 142))
+    assert not any(e["type"] in ("tool/call", "agent/inbox/spliced") for e in plain)
+    call, = [e["data"] for e in expanded if e["type"] == "tool/call"]
+    assert json.loads(call["arguments"]) == {"path": "audit.txt"}
+    insert, claim = [e["data"] for e in expanded if e["type"] == "agent/inbox/spliced"]
+    assert insert["target"] == claim["target"] == "next-step"
+    assert claim["removedCount"] == 1
+    assert insert["inserted"][0]["id"] == [e["data"]["id"] for e in expanded if e["type"] == "user/message"][-2]
 
 
 def observation(name="a"):

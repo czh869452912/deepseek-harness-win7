@@ -204,3 +204,9 @@ Win7 SP1 x64 的 Web 和 Desktop 各通过 18 项检查。用 Enter 展开和关
 ### 退出时的检查点
 
 [回归用例](../../tests/test_agent_lifecycle_current.py) 在已有写入等待 flush 时再追加标题，观察关闭文件时延迟回调是否已取消。修复前为 false。退出前取消本会话的延迟写入，等待已启动的写入，再撤销等待期间新排入的计时器。最终检查点仍由 session/disposed 触发。修复后生命周期、缓存和上述 Edge 插件用例共 69 项通过。此项为开发机复测，发生在 Win7 测试之后。
+
+## 上游选择器升级演练
+
+在仓库根目录执行 `node scripts/issue23/upgrade.mjs <Chromium108路径> <Edge路径>`，需要 reference 中的 Git 历史与已安装的 Playwright。[演练](../../scripts/issue23/upgrade.mjs) 从 Git 读取 MessageIconActions.module.css，在同一文档中按 56684331 → f808112e → 38a6a5c9 替换样式，模拟从显式显示属性过渡到同级选择器。开发机 Chromium 108 和 Edge 159 均通过静置、悬停、焦点、重排及卸载检查。旧浏览器标记数依次为 0、2、2，卸载归零。Edge 全程为 0。调色板校验通过，仍有 74 项预生成结果。此演练只覆盖原始 CSS 和最小消息行，没有切换前端版本。
+
+全量 Web 菜单尾部仍有波动。现有结果不足以把长尾归因于历史渲染、定位回退或 IPC，保留原有分页和定位实现。

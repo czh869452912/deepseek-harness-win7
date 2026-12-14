@@ -197,7 +197,19 @@ async def test_actual_generated_target_watch_mux_admission_cancel_and_peer_close
     await ctx.plugin(AuthorizedGatewayService,dict(websocketCompression='none'));ctx.typert.register(read_generated_artifact(ARTIFACT))
     await server.start();response=Response();connection.authorize_connect(dict(method='GET',headers=dict(host='127.0.0.1:'+str(server.listened_port)),raw_url='/connect?token='+auth.launch_token),response)
     cookie=response.state['headers']['set-cookie'].split(';')[0];client=None;frames=[]
-    async def receive():frame=await client.receive();frames.append(frame);return frame
+    async def receive(stream='watch'):
+        # Creation and write notifications can interleave with another
+        # stream's reply. Keep and check every frame within one deadline.
+        async def matching():
+            while True:
+                frame=await client.receive()
+                frames.append(frame)
+                if frame['streamId']==stream:return frame
+                assert frame['streamId']=='watch' and frame['type']=='item'
+                assert frame['value']['kind']=='change'
+                assert frame['value']['change']['absolutePath']==str(tmp_path/'new.txt')
+                assert 'version' in frame['value']['change']
+        return await asyncio.wait_for(matching(), 5)
     async def open(key,**args):await client.send(dict(type='open',streamId=key,endpoint='workspaceFiles/changes',payload=dict(args=dict(dict(workspaceFileScopeId='session',path='new.txt'),**args))))
     async def released():
         while ctx.fs.watchers:await asyncio.sleep(.01)
@@ -207,11 +219,11 @@ async def test_actual_generated_target_watch_mux_admission_cancel_and_peer_close
         assert len(ctx.fs.watchers)==1 and ctx.get('agents') is None
         (tmp_path/'new.txt').write_bytes(b'outside edit');frame=await receive()
         assert frame['type']=='item' and frame['value']['kind']=='change' and 'version' in frame['value']['change']
-        await open('invalid',path=12);frame=await receive();assert frame['type']=='error' and frame['error']['code']=='gateway/input-invalid'
-        await open('missing',workspaceFileScopeId='unknown');frame=await receive();assert frame['type']=='error' and frame['error']['code']=='gateway/lookup-not-found'
+        await open('invalid',path=12);frame=await receive('invalid');assert frame['type']=='error' and frame['error']['code']=='gateway/input-invalid'
+        await open('missing',workspaceFileScopeId='unknown');frame=await receive('missing');assert frame['type']=='error' and frame['error']['code']=='gateway/lookup-not-found'
         assert len(ctx.fs.watchers)==1
         await client.send(dict(type='cancel',streamId='watch'));await asyncio.wait_for(released(),3)
-        await open('peer-close');assert (await receive())['value']==dict(kind='ready');assert len(ctx.fs.watchers)==1
+        await open('peer-close');assert (await receive('peer-close'))['value']==dict(kind='ready');assert len(ctx.fs.watchers)==1
         await client.close();client=None;await asyncio.wait_for(released(),3)
     finally:
         (tmp_path/'workspace-changes-wire-observations.json').write_text(json.dumps(dict(artifactSha256=hashlib.sha256(ARTIFACT.read_bytes()).hexdigest(),frames=frames),indent=2),encoding='utf-8')

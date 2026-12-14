@@ -189,7 +189,7 @@ class CurrentSessionCommands:
                 message = ('session "{}" has not completed the turn containing event {}'.format(sid, js_to_string(at_seq))
                     if at_seq is not None and at_seq <= last_seq else 'session "{}" has no completed turn to fork from'.format(sid))
                 raise RemoteError('session/fork-unavailable', message, dict(sessionId=sid))
-            cut = boundary['seq'] + 1
+            cut = int(boundary['seq']) + 1
             while cut < len(source.events) and source.events[cut]['type'] != 'turn/start':
                 cut += 1
             try:

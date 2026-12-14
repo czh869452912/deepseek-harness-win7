@@ -1,4 +1,5 @@
 """Versioned pi-ai replay metadata; durable Harness blocks remain authoritative."""
+from dsh.cordis.utils import _js_strict_equal
 from dsh.llm.pi_json import loads
 
 from dsh.llm.llm_service import LlmError
@@ -38,7 +39,7 @@ def read_state(value):
         invalid('expected a response object')
     if response.get('kind') != 'pi-ai':
         invalid('unknown state kind')
-    if type(response.get('version')) is not int or response['version'] != 2:
+    if not _js_strict_equal(response.get('version'), 2):
         invalid('unsupported version')
     for key in ('api', 'provider', 'model'):
         if not isinstance(response.get(key), str) or not response[key]:

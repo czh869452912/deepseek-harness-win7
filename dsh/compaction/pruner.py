@@ -126,8 +126,8 @@ class ToolResultPruner(Service):
     def prune_session(self, session):
         candidates = []
         for seq in list(session.surface.nodes):
-            event = session.events[seq]
-            if event['type'] == 'tool/result':
+            event = session.eventAt(seq)
+            if isinstance(event, dict) and event['type'] == 'tool/result':
                 candidates.append((seq, event))
         pruned, chars_removed = [], 0
         v4 = getattr(session, 'format_version', 3) == 4

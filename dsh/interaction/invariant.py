@@ -6,6 +6,7 @@ Python 3.8.10 compatible.
 """
 
 import json
+from dsh.core.session.types import SessionSeq
 from typing import Any, Callable, Dict, Optional, Set
 
 PACKAGE_NAME = "@deepseek-ai/dsh-commands"
@@ -46,18 +47,17 @@ def install(ctx: Any, fail: Callable[[str], None]) -> None:
         if source is None:
             return
         events = getattr(session, "events", [])
-        source_event = (
-            events[source] if isinstance(source, int) and 0 <= source < len(events) else None
-        )
+        try:
+            index = int(SessionSeq(source))
+            seq = SessionSeq(event.get("seq"))
+        except TypeError:
+            fail("command/done {} has invalid sourceEventSeq {}".format(json.dumps(command_id), source))
+            return
+        source_event = events[index] if index < len(events) else None
         source_type = source_event.get("type") if isinstance(source_event, dict) else None
         source_seq = source_event.get("seq") if isinstance(source_event, dict) else None
-        seq = event.get("seq", 0)
         if (
             data.get("kind") != "success"
-            or not isinstance(source, int)
-            or isinstance(source, bool)
-            or source < 0
-            or not isinstance(seq, int)
             or source >= seq
             or source_seq != source
             or source_type in ("command/run", "command/done")

@@ -210,7 +210,7 @@ class CurrentToolGoal(CanonicalToolGoal):
         boundary = self.ctx.get('sessionProjections').stateOf(agent.session, 'turnBoundary')
         if boundary is None or boundary['openTurnStartSeq'] is None:
             raise HarnessError('goal tools require an open model turn', 'GOAL_TOOL_DRIVER_REQUIRED')
-        return agent, events[boundary['openTurnStartSeq'] + 1:]
+        return agent, events[integer(boundary['openTurnStartSeq']) + 1:]
 
     def human(self, agent, events):
         return agent in self.ctx.get('agents').roots() and any(

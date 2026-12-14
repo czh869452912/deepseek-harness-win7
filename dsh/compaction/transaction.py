@@ -30,7 +30,7 @@ class SurfaceChangedError(RuntimeError):
 
 def summarization_input(session, selected):
     header = session.request_header() or {}
-    messages = [session.derive_event_message(session.events[seq]) for seq in selected]
+    messages = [session.derive_event_message(session.eventAt(seq)) for seq in selected]
     result = {"messages": [message for message in messages if message is not None]}
     for key in ("system", "tools"):
         if key in header:

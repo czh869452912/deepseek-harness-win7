@@ -29,6 +29,7 @@ from dsh.core.abort import AbortSignal
 from dsh.core.cancellation import subscribe_abort
 from dsh.core.scope import NamedEntries, ScopeLayer, ScopedLayers, scope_of
 from dsh.core.session.json import FrozenList, deep_freeze
+from dsh.core.session.types import SessionSeq
 from dsh.typert.remote import Remote, TypertRemoteService
 from dsh.typert.artifact import UNDEFINED
 
@@ -544,14 +545,13 @@ def normalize_result(command: str, value: Any) -> Mapping[str, Any]:
             raise TypeError(f'command "{command}" success text must be a string when supplied')
         has_seq = _has_field(value, "sourceEventSeq")
         source_event_seq = value.get("sourceEventSeq")
-        if has_seq and (
-            not isinstance(source_event_seq, int)
-            or isinstance(source_event_seq, bool)
-            or source_event_seq < 0
-        ):
-            raise TypeError(
-                f'command "{command}" success sourceEventSeq must be a non-negative safe integer when supplied'
-            )
+        if has_seq:
+            try:
+                SessionSeq(source_event_seq)
+            except TypeError:
+                raise TypeError(
+                    f'command "{command}" success sourceEventSeq must be a non-negative safe integer when supplied'
+                ) from None
         result: Dict[str, Any] = {"kind": "success"}
         if has_text:
             result["text"] = text

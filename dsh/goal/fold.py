@@ -2,6 +2,8 @@
 import copy
 import re
 
+from dsh.cordis.utils import _js_strict_equal
+
 MAX_SAFE_INTEGER = 9007199254740991
 
 
@@ -46,7 +48,7 @@ def decode_snapshot(value):
 def decode_goal_change(value):
     if not isinstance(value, dict) or value.get("kind") != "goal/change":
         return None
-    if type(value.get("version")) is not int or value["version"] != 1:
+    if not _js_strict_equal(value.get("version"), 1):
         raise ValueError("unsupported goal change version")
     if value.get("operation") == "clear":
         exact(value, "kind version operation cleared clearedAt")

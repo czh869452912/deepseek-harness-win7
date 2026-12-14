@@ -11,8 +11,8 @@ from .render import instruction_scope_key, render_workspace_instruction_set, ren
 
 
 def visible_messages(agent):
-    return [agent.session.events[seq]['data'] for seq in agent.session.surface.nodes
-            if agent.session.events[seq]['type'] == 'user/message']
+    events = (agent.session.eventAt(seq) for seq in agent.session.surface.nodes)
+    return [event['data'] for event in events if event['type'] == 'user/message']
 
 
 class InstructionRuntime:

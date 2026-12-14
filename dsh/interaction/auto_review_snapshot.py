@@ -147,7 +147,9 @@ def snapshot_auto_review(agent, execution, cwd, shown):
 
     passed_root = False
     for seq in nodes:
-        event = events[seq]
+        if type(seq) not in (int, float) or not 0 <= seq < len(events) or int(seq) != seq:
+            _fail('invalid surface sequence')
+        event = events[int(seq)]
         kind, data = event['type'], event['data']
         if kind == 'user/message':
             source, content = data['source'], data['content']

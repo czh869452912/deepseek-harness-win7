@@ -139,7 +139,7 @@ class TokenMeter(Service):
             if seq in seen:
                 raise ValueError("token meter: assistant/message at seq {} repeats source seq {}".format(event["seq"], seq))
             seen.add(seq)
-            source = session.events[seq]
+            source = session.eventAt(seq)
             if source["type"] != "assistant/chunk":
                 raise ValueError(prefix + " is not assistant/chunk")
             if (source["data"]["turn"], source["data"]["step"]) != (event["data"]["turn"], event["data"]["step"]):

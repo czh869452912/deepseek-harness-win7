@@ -299,7 +299,8 @@ class SessionController(TypertRemoteService):
     @Remote
     async def fork(self, request):
         anchor = request.get('atSeq')
-        if anchor is not None and (type(anchor) is not int or anchor < 0):
+        from dsh.core.session.current import safe
+        if anchor is not None and not safe(anchor, nonnegative=True, reject_negative_zero=True):
             raise failure('gateway/bad-request', 'atSeq must be a non-negative integer')
         source = await self.ctx.get('sessionQuery').observeSession(request['sessionId'])
         try:
@@ -309,7 +310,7 @@ class SessionController(TypertRemoteService):
                 boundary = boundaries[-1] if boundaries else None
             if boundary is None:
                 raise failure('session/fork-unavailable', 'session has no completed turn at the requested boundary', {'sessionId': request['sessionId']})
-            cut = boundary['seq'] + 1
+            cut = int(boundary['seq']) + 1
             while cut < len(source.events) and source.events[cut]['type'] != 'turn/start':
                 cut += 1
             workspaces = self.ctx.get('workspaceRegistry').list()

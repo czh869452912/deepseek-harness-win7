@@ -2,14 +2,15 @@
 import asyncio
 
 from dsh.api.settings import failure
+from dsh.core.session.current import safe
 from dsh.core.session.chunk_rows import pack_chunk_runs, is_chunk_row
 from dsh.core.surface import is_append_surface_event
 from dsh.session.session_query import SessionQueryError
 
 
 def paginate(events, before=None, maximum=50, through=None):
-    end = min(len(events) if through is None else through + 1,
-              len(events) if before is None else before)
+    end = min(len(events) if through is None else int(through) + 1,
+              len(events) if before is None else int(before))
     count, cut = 0, 0
     for index in range(end - 1, -1, -1):
         event = events[index]
@@ -17,7 +18,7 @@ def paginate(events, before=None, maximum=50, through=None):
             continue
         count += 1
         if count >= maximum:
-            cut = min([event['seq']] + list(event.get('sourceEventSeqs', [])))
+            cut = int(min([event['seq']] + list(event.get('sourceEventSeqs', []))))
             break
     return events[cut:end], cut > 0
 
@@ -32,7 +33,7 @@ def validate_request(request, page=False):
         if key not in request and key != 'throughSeq':
             continue
         value = request.get(key)
-        if type(value) is not int or value < minimum or value > 9007199254740991:
+        if not safe(value, reject_negative_zero=True) or value < minimum:
             raise failure('gateway/bad-request', '%s must be a safe integer greater than or equal to %s' % (key, minimum))
 
 
@@ -108,7 +109,7 @@ class SessionHistory:
                 queue.put_nowait(value)
         def created(session):
             if session.id == sid:
-                for value in session.events[session.firstLiveSeq if cursor is None else cursor + 1:]:
+                for value in session.events[session.firstLiveSeq if cursor is None else int(cursor) + 1:]:
                     queue.put_nowait(value)
         remove_event = self.ctx.on('session/event', event, global_listener=True)
         remove_created = self.ctx.on('session/created', created, global_listener=True)

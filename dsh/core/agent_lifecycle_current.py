@@ -89,7 +89,8 @@ class CurrentFactoryTransaction(FactoryTransaction):
                 # before closing its writer; unrelated sessions remain free.
                 cache = self.factory.ctx.get('sessionProjectionCache')
                 if cache is not None and self.agent is not None:
-                    await cache.prepare_close(self.agent.session)
+                    retire = getattr(cache, 'prepare_close', None) or cache.drain
+                    await retire(self.agent.session)
             except BaseException as error:failures.append(error)
             try:
                 if self.stored is not None:await self.stored['handle'].close()

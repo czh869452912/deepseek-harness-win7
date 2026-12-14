@@ -1,4 +1,4 @@
-"""Current watch lifecycle with a portable, shallow metadata polling backend.
+"""Current watch lifecycle with native Windows notifications and portable fallback.
 
 LEGAL_ADAPTATION: a Win7/Python 3.8 zero-dependency backend replaces Chokidar.
 Notification coalescing and latency are backend details; acquisition, filtering,
@@ -12,6 +12,7 @@ from dsh.cordis.awaiting import await_callback_result
 from dsh.cordis.utils import js_to_string
 from dsh.core.cancellation import subscribe_abort
 from dsh.core.cleanup import CleanupPromise
+from dsh.util.directory_watch import DirectoryWake
 
 
 class WatchError(RuntimeError):
@@ -23,9 +24,9 @@ class WatchInitAborted(RuntimeError):
     def __init__(self,reason):self.cause=reason;super().__init__('The operation was aborted')
 
 
-class PollingWatcher:
-    def __init__(self,root,options,interval=.05,*,exact=None):
-        self.root=root;self.options=options;self.interval=interval;self.listeners={};self.closed=False;self.stopped=asyncio.Event();self.closing=None
+class DirectoryWatcher:
+    def __init__(self,root,options,interval=.1,*,exact=None):
+        self.root=root;self.options=options;self.interval=interval;self.listeners={};self.closed=False;self.wake=None;self.closing=None
         self.exact = exact
         self.task=asyncio.create_task(self.run())
         self.task.add_done_callback(lambda task:None if task.cancelled() else task.exception())
@@ -55,12 +56,18 @@ class PollingWatcher:
         return entries
 
     async def run(self):
+        self.wake = DirectoryWake(self.root, filename=self.exact)
+        try:
+            await self._observe()
+        finally:
+            self.wake.close()
+
+    async def _observe(self):
         try:previous=self.snapshot()
         except Exception as error:self.emit('error',error);return
         self.emit('ready');last_failure=None
         while not self.closed:
-            try:await asyncio.wait_for(self.stopped.wait(),self.interval)
-            except asyncio.TimeoutError:pass
+            await self.wake.wait(self.interval)
             if self.closed:break
             try:current=self.snapshot()
             except Exception as error:
@@ -69,17 +76,24 @@ class PollingWatcher:
                 last_failure=failure;continue
             last_failure=None
             for path in sorted(previous.keys()|current.keys()):
-                if previous.get(path)!=current.get(path):self.emit('all','change',path)
+                # The native exact-path notification is itself evidence of a
+                # rewrite even if an editor restored the old metadata.
+                if previous.get(path) != current.get(path) or (path == self.exact and self.wake.subscription):
+                    self.emit('all', 'change', path)
             previous=current
 
     def close(self):
         if self.closing is None:
-            self.closed=True;self.stopped.set()
+            self.closed=True
+            if self.wake: self.wake.event.set()
             async def close():
                 try:await self.task
                 finally:self.listeners.clear()
             self.closing=CleanupPromise(close())
         return self.closing
+
+
+PollingWatcher = DirectoryWatcher  # existing watch factory instrumentation
 
 
 async def watch(filesystem,target,changed,signal):
@@ -89,7 +103,7 @@ async def watch(filesystem,target,changed,signal):
     factory=getattr(filesystem.internals,'watchFactory',None)
     options=dict(ignoreInitial=True,depth=0,ignored=ignored)
     watcher = (factory(root, options) if factory else
-               PollingWatcher(root, options, exact=None if directory else path))
+               DirectoryWatcher(root, options, exact=None if directory else path))
     filesystem.watchers.add(watcher)
     ready=asyncio.get_running_loop().create_future()
     def error(value):

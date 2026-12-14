@@ -17,6 +17,7 @@ from dsh.credentials.credentials_local import (CredentialsService, assert_owner_
 from dsh.credentials.document_current import parse_credentials_document, render_flat_layout_migration
 from dsh.credentials.editor_current import render_edit
 from dsh.util.atomic_write import write_file_atomic
+from dsh.util.directory_watch import DirectoryWake
 
 
 Config = Schema.object({
@@ -47,7 +48,7 @@ class CurrentLocalCredentialProvider(CredentialProvider):
         self.closed = False
         self._tail = None
         self._watcher = None
-        self._stop = asyncio.Event()
+        self._wake = None
         self.watch = cfg.get('watch', True)
         self.debounce = cfg.get('debounceMs', 100) / 1000.0
 
@@ -126,25 +127,24 @@ class CurrentLocalCredentialProvider(CredentialProvider):
         if not self.closed: return self._enqueue(self.refresh)
 
     async def _watch(self):
-        # Polling supports Windows 7 without a native filesystem watcher.
-        # Compare content as well as stat: editors can retain mtime and size.
-        self.queue_refresh()  # close initial-load/watcher-start gap
-        marker, stable_since, observed = _UNDEFINED, 0.0, _UNDEFINED
-        loop = asyncio.get_running_loop()
-        interval = max(0.001, min(self.debounce, 0.010))
-        while not self.closed:
-            try:
-                current = self._read()
-                if current != marker:
-                    marker, stable_since = current, loop.time()
-                if current != observed and loop.time()-stable_since >= self.debounce:
-                    observed = current
-                    self.queue_refresh()
-            except Exception as error:
-                self._warn('credentials-local: watcher error on %s', self.filepath)
-                self._warn(error)
-            try: await asyncio.wait_for(self._stop.wait(), interval)
-            except asyncio.TimeoutError: pass
+        path = os.path.realpath(self.filepath)
+        wake = self._wake = DirectoryWake(os.path.dirname(path), filename=path)
+        try:
+            self.queue_refresh()  # reconcile edits during initial load and setup
+            while not self.closed:
+                await wake.wait(0.5)
+                # Only settle after notification. Do not turn Chokidar's
+                # awaitWriteFinish pollInterval into a permanent read loop.
+                while self.debounce and not self.closed:
+                    try:
+                        await asyncio.wait_for(wake.event.wait(), max(self.debounce, 0.032))
+                    except asyncio.TimeoutError:
+                        break
+                    wake.event.clear()
+                if not self.closed:
+                    await self.queue_refresh()
+        finally:
+            wake.close()
 
     def read_record(self, key):
         return self._records.get(key)
@@ -207,7 +207,7 @@ class CurrentLocalCredentialProvider(CredentialProvider):
 
     async def dispose(self):
         self.closed = True
-        self._stop.set()
+        if self._wake is not None: self._wake.event.set()
         if self._watcher is not None: await self._watcher
         if self._tail is not None:
             try: await asyncio.shield(self._tail)

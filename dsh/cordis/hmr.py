@@ -181,6 +181,7 @@ class ConfigRegistration:
         # refresh state for the same path is left untouched.
         if self.hmr._configs.get(self.canonical_filename) is self:
             self.hmr._configs.pop(self.canonical_filename, None)
+            self.hmr._wake_watch()
         self.hmr._mtimes.pop(self.canonical_filename, None)
         self.hmr._config_contents.pop(self.canonical_filename, None)
         state = self.hmr._config_refreshes.get(self)
@@ -313,9 +314,10 @@ class ConfigWatcherService(Service):
         self._root_emitted = {}
         self._initial_scanned = False
 
-        # Start background polling timer for portable zero-dependency Windows 7 file watching
+        self._watch_dirty = None
         try:
             loop = asyncio.get_running_loop()
+            self._watch_dirty = asyncio.Event()
             self._poll_task = loop.create_task(self._poll_loop())
         except RuntimeError:
             pass
@@ -366,6 +368,7 @@ class ConfigWatcherService(Service):
         self.externals = self.modules.external_modules()
         await scan(self, initial=True)
         self._watch_started = True
+        self._wake_watch()
 
     def _profile_modules(self, roots):
         """Loaded Python modules below the profile and its linked packages."""
@@ -482,79 +485,117 @@ class ConfigWatcherService(Service):
         finally:
             self._executing.reset(token)
 
+    def _wake_watch(self):
+        if self._watch_dirty is not None:
+            self._watch_dirty.set()
+
     async def _poll_loop(self) -> None:
-        next_content_audit = 0.0
-        while self._running:
-            try:
-                # Debounce combines notifications; it must not delay observing
-                # the filesystem or joining exact configuration changes.
-                await asyncio.sleep(0.02)
+        from dsh.util.directory_watch import subscribe
+        loop = asyncio.get_running_loop()
+        watches = {}
+        audit_at = 0.0
+
+        def notify():
+            loop.call_soon_threadsafe(self._watch_dirty.set)
+
+        try:
+            while self._running:
+                # Share one subscription per directory. Preserve the existing
+                # inventory classifier, including pending atomic/write timers.
+                paths = {os.path.dirname(p): False for p in (*self._configs, *self._modules)}
+                if self._watch_started:
+                    for root in self.root:
+                        path = os.path.abspath(os.path.join(self.watch_base_dir, root))
+                        paths[path] = True
+                for key in list(watches):
+                    if paths.get(key[0]) != key[1]:
+                        watch = watches.pop(key)
+                        if watch:
+                            watch.close()
+                for key in paths.items():
+                    if key not in watches:
+                        watches[key] = (None if self.config.get('usePolling') else
+                                        subscribe(key[0], notify, recursive=key[1]))
+                        self._wake_watch()
+
+                for key, watch in watches.items():
+                    if watch and watch.failed:
+                        watch.close()
+                        watches[key] = None
+                fallback = any(w is None for w in watches.values())
+                # A sparse rescan also covers links outside a watched tree.
+                delay = 0.05 if fallback or self._root_writes or self._root_unlinks else 2.0
+                try:
+                    await asyncio.wait_for(self._watch_dirty.wait(), delay)
+                except asyncio.TimeoutError:
+                    pass
                 now = time.monotonic()
-                audit_contents = now >= next_content_audit
-                if audit_contents:
-                    next_content_audit = now + 0.25
+                audit = self._watch_dirty.is_set() or now >= audit_at
+                if audit:
+                    audit_at = now + 0.25
+                self._watch_dirty.clear()
+                try:
+                    await self._scan_changes(audit)
+                except Exception as error:
+                    if hasattr(self.ctx, "logger"):
+                        self.ctx.logger("hmr").warn("Exception in watch loop: %s", error)
+        finally:
+            for watch in watches.values():
+                if watch:
+                    watch.close()
 
-                # 1. Check registered config files
-                for filename, registration in list(self._configs.items()):
-                    observed = registration.observed
-                    last_info = self._mtimes.get(filename)
-                    last_mtime, last_size = last_info if isinstance(last_info, tuple) else (last_info or 0.0, -1)
-                    try:
-                        metadata = os.stat(filename)
-                    except OSError:
-                        if last_mtime > 0.0 and not os.path.exists(filename):
-                            self._config_contents.pop(filename, None)
-                            self._mtimes[filename] = (0.0, -1)
-                            self._trigger_config_refresh(
-                                registration, filename, registration.refresh, observed)
-                        continue
-
-                    stamp = (metadata.st_mtime, metadata.st_size)
-                    changed = last_mtime == 0.0 or stamp != (last_mtime, last_size)
-                    # Metadata changes are handled at the normal polling rate.
-                    # Audit unchanged metadata for rewrites that restore its stamp.
-                    if not changed and not audit_contents:
-                        continue
-                    try:
-                        with open(filename, "rb") as stream:
-                            content = stream.read()
-                    except OSError:
-                        pass
-                    else:
-                        changed = changed or content != self._config_contents.get(filename)
-                        if changed:
-                            self._config_contents[filename] = content
-                    if changed:
-                        self._mtimes[filename] = stamp
-                        self._trigger_config_refresh(
-                            registration, filename, registration.refresh, observed)
-
-                # 2. Check registered module files
-                for filename, target_plugin in list(self._modules.items()):
-                    last_info = self._module_mtimes.get(filename)
-                    last_mtime, last_size = last_info if isinstance(last_info, tuple) else (last_info or 0.0, -1)
-                    try:
-                        metadata = os.stat(filename)
-                    except OSError:
-                        if last_mtime > 0.0 and not os.path.exists(filename):
-                            self._module_mtimes[filename] = (0.0, -1)
-                        continue
-                    stamp = (metadata.st_mtime, metadata.st_size)
-                    if last_mtime == 0.0:
-                        self._module_mtimes[filename] = stamp
-                    elif stamp != (last_mtime, last_size):
-                        self._module_mtimes[filename] = stamp
-                        self._trigger_module_reload(filename, target_plugin)
-
-                if self._watch_started and self.root:
-                    from dsh.cordis.hmr_root_watch import scan
-                    await scan(self)
-
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                if hasattr(self.ctx, "logger"):
-                    self.ctx.logger("hmr").warn("Exception in poll loop: %s", e)
+    async def _scan_changes(self, audit):
+        # 1. Check registered config files
+        for filename, registration in list(self._configs.items()):
+            observed = registration.observed
+            last_info = self._mtimes.get(filename)
+            last_mtime, last_size = last_info if isinstance(last_info, tuple) else (last_info or 0.0, -1)
+            try:
+                metadata = os.stat(filename)
+            except OSError:
+                if last_mtime > 0.0 and not os.path.exists(filename):
+                    self._config_contents.pop(filename, None)
+                    self._mtimes[filename] = (0.0, -1)
+                    self._trigger_config_refresh(
+                        registration, filename, registration.refresh, observed)
+                continue
+            stamp = (metadata.st_mtime, metadata.st_size)
+            changed = last_mtime == 0.0 or stamp != (last_mtime, last_size)
+            if not changed and not audit:
+                continue
+            # A rewrite can restore the original size and timestamp.
+            try:
+                with open(filename, "rb") as stream:
+                    content = stream.read()
+            except OSError:
+                pass
+            else:
+                changed = changed or content != self._config_contents.get(filename)
+                if changed:
+                    self._config_contents[filename] = content
+            if changed:
+                self._mtimes[filename] = stamp
+                self._trigger_config_refresh(
+                    registration, filename, registration.refresh, observed)
+        # 2. Check registered module files
+        for filename, target_plugin in list(self._modules.items()):
+            last_info = self._module_mtimes.get(filename)
+            last_mtime, last_size = last_info if isinstance(last_info, tuple) else (last_info or 0.0, -1)
+            try:
+                metadata = os.stat(filename)
+            except OSError:
+                if last_mtime > 0.0 and not os.path.exists(filename):
+                    self._module_mtimes[filename] = (0.0, -1)
+                continue
+            stamp = (metadata.st_mtime, metadata.st_size)
+            if last_mtime == 0.0:
+                self._module_mtimes[filename] = stamp
+            elif stamp != (last_mtime, last_size):
+                self._module_mtimes[filename] = stamp
+                self._trigger_module_reload(filename, target_plugin)
+        if self._watch_started and self.root:
+            from dsh.cordis.hmr_root_watch import scan
+            await scan(self)
 
     def _config_refresh_state(self, key: Any) -> ConfigRefreshState:
         """
@@ -896,6 +937,7 @@ class ConfigWatcherService(Service):
             self._mtimes[canonical_filename] = (0.0, -1)
 
         self._configs[canonical_filename] = registration
+        self._wake_watch()
 
         if hasattr(self.ctx, "effect"):
             try:
@@ -943,6 +985,7 @@ class ConfigWatcherService(Service):
             self._module_mtimes[abs_path] = (0.0, -1)
 
         self._modules[abs_path] = plugin_cls
+        self._wake_watch()
         pending = [abs_path]
         scanned: Set[str] = set()
         watch_root = os.path.dirname(abs_path)
@@ -961,6 +1004,7 @@ class ConfigWatcherService(Service):
 
         def unregister() -> None:
             self._modules.pop(abs_path, None)
+            self._wake_watch()
             self._module_mtimes.pop(abs_path, None)
             # Module refresh state is module-owned: disposing it must never
             # retire the config registration's serialization state for this path

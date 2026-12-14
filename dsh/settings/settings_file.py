@@ -338,10 +338,9 @@ class FileSettingsProvider(SettingsProvider):
         self._text: Optional[str] = None
         self._closed = False
         self._thread: Optional[threading.Thread] = None
-        self._watch_signature: Any = None
+        self._wake = threading.Event()
         super().__init__(ctx)
         self._document = self.load()
-        self._watch_signature = self._signature()
         if self.spec.watch:
             self._start_watcher()
 
@@ -408,7 +407,6 @@ class FileSettingsProvider(SettingsProvider):
                 with os.fdopen(fd, "w", encoding="utf-8"):
                     pass
                 self._text = ""
-                self._watch_signature = self._signature()
                 if not self._closed:
                     self.publish({})
         return self.spec.filename
@@ -432,7 +430,6 @@ class FileSettingsProvider(SettingsProvider):
                     persisted = stream.read()
                 self.parse(persisted)
                 self._text = persisted
-                self._watch_signature = self._signature()
 
     def reconcile_from_disk(self) -> None:
         if self._closed:
@@ -466,39 +463,34 @@ class FileSettingsProvider(SettingsProvider):
             self._log("warn", "settings-file: reload failed at %s; keeping the last good document: %s"
                       % (self.spec.filename, error))
 
-    def _signature(self) -> Any:
-        try:
-            stat = os.stat(self.spec.filename)
-            return (getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1000000000)), stat.st_size)
-        except OSError as error:
-            if error.errno == errno.ENOENT:
-                return None
-            raise
-
     def _start_watcher(self) -> None:
-        interval = max(0.01, min(max(self.spec.debounce_ms, 1) / 1000.0, 0.1))
+        from dsh.util.directory_watch import subscribe
 
         def watch_loop() -> None:
-            while not self._closed:
-                try:
-                    signature = self._signature()
-                    if signature != self._watch_signature:
-                        if self.spec.debounce_ms:
-                            time.sleep(self.spec.debounce_ms / 1000.0)
-                        if self._closed:
-                            break
+            path = os.path.realpath(self.spec.filename)
+            watcher = subscribe(os.path.dirname(path), self._wake.set, filename=path)
+            try:
+                self._wake.set()  # initial reconciliation after arming the watch
+                while not self._closed:
+                    if watcher and watcher.failed:
+                        watcher.close()
+                        watcher = None
+                    self._wake.wait(None if watcher else 0.5)
+                    self._wake.clear()
+                    while not self._closed and self._wake.wait(self.spec.debounce_ms / 1000.0):
+                        self._wake.clear()
+                    if not self._closed:
                         self.refresh()
-                        self._watch_signature = self._signature()
-                except Exception as error:
-                    self._log("warn", "settings-file: watcher error on %s: %s"
-                              % (self.spec.filename, error))
-                time.sleep(interval)
+            finally:
+                if watcher:
+                    watcher.close()
 
         self._thread = threading.Thread(target=watch_loop, name="settings-file-watch", daemon=True)
         self._thread.start()
 
     def close(self) -> None:
         self._closed = True
+        self._wake.set()
         self._stopped = True
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
@@ -542,7 +534,6 @@ class FileSettingsProvider(SettingsProvider):
                                          allow_unicode=True, sort_keys=False, width=4096))
                 _atomic_write(self.spec.filename, output)
                 self._text = output
-                self._watch_signature = self._signature()
 
 
 SettingsService = FileSettingsProvider

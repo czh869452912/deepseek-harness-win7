@@ -802,6 +802,76 @@ try{
   await extra.evaluate(node=>node.remove());
   assert.deepEqual(await scrollStyle(),['rgb(0, 0, 0)','auto','auto']);
   result.rows.push({name:'localized-conversation-predicates'});
+  const slots=await conversation.evaluate(async()=>{
+    const style=document.createElement('style');
+    style.textContent=`
+      .entry:has(> [data-slot="conversation.chat.node"]:empty){padding-top:9px}
+      .entry[data-other]{padding-top:1px}
+      .entry:not(:has(> [data-slot="conversation.chat.node"]:empty)) ~ .next{margin-top:4px}
+      .entry:has(> [data-slot="conversation.chat.node"] > [data-chat-steering-batch]){padding-left:5px}
+      .entry:has(> [data-slot="conversation.chat.node"] > [data-chat-steering-batch="start"]){padding-right:6px}
+      .entry:has([data-chat-steering-batch]){padding-bottom:7px}`;
+    const box=document.createElement('section');
+    box.innerHTML='<div class="entry" data-other><div data-slot="conversation.chat.node"></div></div><div class="next"></div>';
+    document.body.append(box);
+    const row=box.firstChild,slot=row.firstChild;
+    const read=async()=>{
+      await Promise.resolve();
+      const s=getComputedStyle(row);
+      return [s.paddingTop,s.paddingLeft,s.paddingRight,s.paddingBottom,getComputedStyle(box.lastChild).marginTop];
+    };
+    document.head.append(style);
+    const states=[await read()];
+    const text=document.createTextNode(' ');
+    slot.append(text);
+    states.push(await read());
+    text.data='';
+    states.push(await read());
+    const item=document.createElement('div');
+    item.setAttribute('data-chat-steering-batch','start');
+    slot.append(item);
+    states.push(await read());
+    item.setAttribute('data-chat-steering-batch','next');
+    states.push(await read());
+    const wrapper=document.createElement('div');
+    slot.append(wrapper);
+    wrapper.append(item);
+    states.push(await read());
+    slot.replaceChildren();
+    slot.removeAttribute('data-slot');
+    states.push(await read());
+    slot.setAttribute('data-slot','conversation.chat.node');
+    states.push(await read());
+    const hasMarker=()=>row.hasAttribute('data-dsh-host-slot-empty');
+    const localized=[...style.sheet.cssRules].filter(r=>r.selectorText.includes(':has(')).length;
+    const copy=row.cloneNode(true);
+    copy.replaceChildren();
+    document.body.append(copy);
+    await Promise.resolve();
+    const cloneClean=!copy.hasAttribute('data-dsh-host-slot-empty');
+    const markers=[hasMarker()];
+    box.remove();
+    await Promise.resolve();
+    markers.push(hasMarker());
+    document.body.append(box);
+    await Promise.resolve();
+    markers.push(hasMarker());
+    const second=style.cloneNode(true);
+    document.head.append(second);
+    await Promise.resolve();
+    style.remove();
+    await Promise.resolve();
+    markers.push(hasMarker());
+    second.textContent='.entry{color:red}';
+    await Promise.resolve();
+    markers.push(hasMarker());
+    return {states,localized,cloneClean,markers};
+  });
+  const empty=['9px','0px','0px','0px','0px'],normal=['1px','0px','0px','0px','4px'];
+  assert.deepEqual(slots,{states:[empty,normal,empty,['1px','5px','6px','7px','4px'],
+    ['1px','5px','0px','7px','4px'],['1px','0px','0px','7px','4px'],normal,empty],
+    localized:1,cloneClean:true,markers:[true,false,true,true,false]});
+  result.rows.push({name:'localized-chat-slot-states'});
   await conversation.close();
   const menuColors=await browser.newPage();
   await menuColors.setContent(`<style>

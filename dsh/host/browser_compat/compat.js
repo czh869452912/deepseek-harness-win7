@@ -1077,6 +1077,54 @@ manager.install();
   // rules loaded later by plugins. Drop their ownership with the stylesheet.
   const localized = new Map();
   const bindings = new Set();
+  // Blink 108 invalidates sibling rows on every Markdown insertion under
+  // :has(). These three predicates depend only on the first two child levels.
+  const slot = '[data-slot="conversation.chat.node"]';
+  const batch = 'data-chat-steering-batch';
+  const slotStates = [
+    [':has(> ' + slot + ':empty)', 'data-dsh-host-slot-empty', child => child.matches(':empty')],
+    [':has(> ' + slot + ' > [' + batch + '])', 'data-dsh-host-slot-batch',
+      child => Array.from(child.children).some(item => item.hasAttribute(batch))],
+    [':has(> ' + slot + ' > [' + batch + '="start"])', 'data-dsh-host-slot-start',
+      child => Array.from(child.children).some(item => item.getAttribute(batch) === 'start')],
+  ];
+  const rowSelector = slotStates.map(([, attribute]) => '[' + attribute + ']').join(',');
+  const markedRows = new Set();
+  const slotRules = new Set();
+  function updateRow(row) {
+    const slots = row.isConnected && row.ownerDocument === document
+      ? Array.from(row.children).filter(child => child.matches(slot)) : [];
+    let marked = false;
+    for (const [, attribute, matches] of slotStates) {
+      const value = slots.some(matches);
+      row.toggleAttribute(attribute, value);
+      marked ||= value;
+    }
+    if (marked) markedRows.add(row);
+    else markedRows.delete(row);
+  }
+  function collectRows(record, nodes, rows) {
+    const {target, attributeName} = record;
+    const element = target.nodeType === 1 ? target : target.parentElement;
+    if (!element) return;
+    if (attributeName === 'data-slot') {
+      if (record.oldValue === 'conversation.chat.node' || element.matches(slot)) rows.add(element.parentElement);
+    } else if (attributeName === batch) {
+      if (element.parentElement?.matches(slot)) rows.add(element.parentElement.parentElement);
+    } else if (!attributeName) {
+      if (element.matches(slot)) rows.add(element.parentElement);
+      for (const node of nodes) {
+        if (node.matches(slot)) rows.add(element);
+        // A cloned row can carry a stale marker after its slot was removed.
+        if (node.matches(rowSelector)) rows.add(node);
+        if (!node.childElementCount) continue;
+        for (const child of node.querySelectorAll(slot + ',' + rowSelector)) {
+          if (child.matches(slot)) rows.add(child.parentElement);
+          if (child.matches(rowSelector)) rows.add(child);
+        }
+      }
+    }
+  }
   let serial = 0;
   function sync(binding) {
     const next = new Set();
@@ -1089,6 +1137,12 @@ manager.install();
   }
   function release(rule, row) {
     if (rule.selectorText === row.selector) rule.selectorText = row.original;
+    if (slotRules.delete(rule) && !slotRules.size) {
+      for (const element of markedRows) {
+        for (const [, attribute] of slotStates) element.removeAttribute(attribute);
+      }
+      markedRows.clear();
+    }
     for (const binding of row.owned) {
       for (const element of binding.marked) element.removeAttribute(binding.attribute);
       bindings.delete(binding);
@@ -1105,6 +1159,12 @@ manager.install();
         if (!original?.includes(':has(')) continue;
         let selector = original;
         const owned = [];
+        for (const [pattern, attribute] of slotStates) {
+          // Both :empty and the steering attribute contribute one class
+          // specificity unit in addition to the slot attribute.
+          selector = selector.split(pattern).join('[' + attribute + '][' + attribute + ']');
+        }
+        const usesSlots = selector !== original;
         for (const predicate of predicates) {
           if (predicate.property && rule.style.getPropertyValue(predicate.property).trim() !== 'none') continue;
           selector = selector.replace(predicate.pattern, (_, target, source) => {
@@ -1118,6 +1178,12 @@ manager.install();
         if (selector !== original) {
           rule.selectorText = selector;
           localized.set(rule, {original, selector, sheet, owned});
+          if (usesSlots) {
+            if (!slotRules.size) {
+              for (const child of document.querySelectorAll(slot)) updateRow(child.parentElement);
+            }
+            slotRules.add(rule);
+          }
           for (const binding of owned) {bindings.add(binding); sync(binding);}
         }
       }
@@ -1139,8 +1205,11 @@ manager.install();
   }
   const changes = new MutationObserver(records => {
     const dirty = new Set();
-    for (const {target, addedNodes, removedNodes, attributeName, oldValue} of records) {
+    const rows = new Set();
+    for (const record of records) {
+      const {target, addedNodes, removedNodes, attributeName, oldValue} = record;
       const nodes = [...addedNodes, ...removedNodes].filter(node => node.nodeType === 1);
+      if (slotRules.size) collectRows(record, nodes, rows);
       for (const binding of bindings) {
         if (attributeName === 'class') {
           // Only a class named by this predicate can change its membership.
@@ -1160,11 +1229,12 @@ manager.install();
       if (!owner?.isConnected || owner.sheet !== row.sheet || rule.parentStyleSheet !== row.sheet) release(rule, row);
     }
     for (const binding of dirty) if (bindings.has(binding)) sync(binding);
+    if (slotRules.size) for (const row of rows) if (row) updateRow(row);
   });
   function start() {
     for (const node of document.querySelectorAll('style,link[rel~="stylesheet"]')) localizeNode(node);
     changes.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
-      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll']});
+      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll', 'data-slot', batch]});
     document.addEventListener('load', localizeLoaded, true);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});

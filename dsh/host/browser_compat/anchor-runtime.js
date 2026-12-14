@@ -158,6 +158,21 @@
     state.queryMatches += matches.length;
     return matches;
   }
+  // Only inline bindings participate in local placement. Maintain them from
+  // the existing observer, leaving document order to the vendor signature.
+  const bindings = new Set();
+  function indexBindings(node) {
+    if (node.nodeType !== Node.ELEMENT_NODE || node.getRootNode() !== document) return;
+    if (node.matches(managedStyles)) bindings.add(node);
+    if (node.childElementCount) for (const child of node.querySelectorAll(managedStyles)) bindings.add(child);
+  }
+  function resetBindings() {
+    bindings.clear();
+    for (const node of queryDocument(managedStyles)) bindings.add(node);
+  }
+  function matching(selector) {
+    return Array.from(bindings).filter(node => node.matches(selector));
+  }
   function signature() {
     state.checks++;
     const styles = Array.from(queryDocument('style:not([data-generated-by-polyfill]):not([data-dsh-color-mix-fallback]),link[rel~="stylesheet"]'));
@@ -249,12 +264,12 @@
     if (root.dataset.platform === 'darwin') return false;
     const viewport = {width: root.clientWidth, height: root.clientHeight};
     const anchors = new Map();
-    for (const anchor of queryDocument('[style*="--dsh-compat-anchor-name"]')) {
+    for (const anchor of bindings) {
       const name = get.call(anchor.style, names['anchor-name']).trim();
       if (name) anchors.set(name, anchors.has(name) ? null : anchor);
     }
     const modelAnchors = new Map();
-    for (const anchor of queryDocument(modelTriggers)) {
+    for (const anchor of matching(modelTriggers)) {
       const id = anchor.getAttribute('aria-controls');
       modelAnchors.set(id, modelAnchors.has(id) ? null : anchor);
     }
@@ -336,12 +351,12 @@
     frame = 0; pending = false;
     // A submenu anchor's name also begins with --dsh-submenu-parent. Count
     // declarations of the positioning property, not values containing its name.
-    const positioned = Array.from(queryDocument(targets)).filter(element =>
+    const positioned = matching(targets).filter(element =>
       get.call(element.style, names['position-anchor']) || get.call(element.style, '--dsh-submenu-parent') ||
       (get.call(element.style, '--dsh-model-anchor') && element.matches('[role="menu"],[role="group"]')));
     const menus = positioned.map(menu => [menu, menuType(menu)]);
     const candidates = menus.length > 0 && menus.every(([, type]) => type);
-    const backing = (!positioned.length || candidates) && Array.from(queryDocument(menuBackings))
+    const backing = (!positioned.length || candidates) && matching(menuBackings)
       .find(node => getComputedStyle(node).display !== 'none');
     // A mixed set may become local again while a known portal stays open.
     // Check eligibility before resetting the shared vendor state, then measure
@@ -386,12 +401,23 @@
     } finally {running = false; if (pending) schedule();}
   }
   const observer = new MutationObserver(records => {
+    let removed = false;
     for (const record of records) {
+      if (record.attributeName === 'style') {
+        const node = record.target;
+        if (node.matches(managedStyles) && node.getRootNode() === document) bindings.add(node);
+        else bindings.delete(node);
+      }
       if (record.type === 'characterData') localizeFocusSheet(record.target.parentElement?.sheet);
       if (record.type !== 'childList') continue;
       localizeFocusSheet(record.target.sheet);
-      for (const node of record.addedNodes) localizeFocusSheet(node.sheet);
+      for (const node of record.addedNodes) {
+        localizeFocusSheet(node.sheet);
+        indexBindings(node);
+      }
+      if (record.removedNodes.length) removed = true;
     }
+    if (removed) for (const node of bindings) if (node.getRootNode() !== document) bindings.delete(node);
     // A text edit can move a target, but only style text or element changes
     // can affect the inventory used by signature().
     if (records.some(record => {
@@ -406,6 +432,7 @@
     })) schedule();
     scheduleAlignment();
   });
+  resetBindings();
   observer.observe(document, observeOptions);
   document.addEventListener('load', event => {
     if (event.target instanceof HTMLLinkElement) {
@@ -414,7 +441,7 @@
     }
   }, true);
   window.addEventListener('pagehide', () => {
-    observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(alignmentFrame);
+    observer.disconnect(); bindings.clear(); cancelAnimationFrame(frame); cancelAnimationFrame(alignmentFrame);
     resizeObserver?.disconnect();
     for (const menu of localMenus.keys()) clearLocalMenu(menu);
     generation++; dshAnchorVendor.reset(); dshAnchorVendor.clearParseCache();
@@ -422,6 +449,7 @@
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) {
+      resetBindings();
       observer.observe(document, observeOptions);
       schedule();
     }

@@ -225,6 +225,25 @@ try{
     },[x,y]);
   }
   await checkSidebar(20,84);
+  const localQueries=await sidebar.evaluate(()=>window.__dshAnchorCompatibility.documentQueries);
+  await sidebar.evaluate(()=>{
+    const old=document.querySelector('#more');
+    const replacement=old.cloneNode(true);
+    replacement.style.left='48px';
+    const container=document.createElement('div');
+    container.append(replacement);
+    old.replaceWith(container);
+  });
+  await checkSidebar(48,84);
+  await sidebar.evaluate(()=>{
+    const anchor=document.querySelector('#more');
+    anchor.style.removeProperty('anchor-name');
+    anchor.style.anchorName='--new-trigger';
+    anchor.style.left='20px';
+    document.querySelector('.BB20QW_moreMenu').style.positionAnchor='--new-trigger';
+  });
+  await checkSidebar(20,84);
+  assert.equal(await sidebar.evaluate(()=>window.__dshAnchorCompatibility.documentQueries),localQueries);
   await sidebar.locator('.BB20QW_moreMenu').evaluate(menu=>{
     menu.style.setProperty('--dsh-frame-overlay-top','calc(40px + 60px)');
   });
@@ -290,7 +309,7 @@ try{
   await sidebar.evaluate(()=>{
     const other=document.createElement('div');
     other.className='other';
-    other.style.positionAnchor='--sidebar-test';
+    other.style.positionAnchor='--new-trigger';
     document.body.append(other);
   });
   await sidebar.waitForFunction(()=>{
@@ -540,6 +559,53 @@ try{
   }
   result.rows.push({name:'frozen-theme-prepared-colors',before,after,final:await themeFacts()});
   await themePage.close();
+  const inline=await browser.newPage();
+  inline.setDefaultTimeout(5000);
+  inline.on('pageerror',error=>result.errors.push(error.message));
+  const trend='color-mix(in srgb, var(--color-neutral-500) 12%, transparent)';
+  await inline.setContent('<style id="tokens">:root{--color-neutral-500:#646e78}.local{display:block}</style>'+
+    '<section class="local"><div id="bar" style="background:'+trend+'!important"></div></section>');
+  await inline.addScriptTag({content:input.script});
+  const inlinePaint=async (id,expected)=>inline.waitForFunction(([id,expected])=>
+    getComputedStyle(document.getElementById(id)).backgroundColor===expected,[id,expected]);
+  const inlineFacts=()=>inline.evaluate(()=>window[Symbol.for('deepseek-win7.host.color-mix')].current.facts);
+  await inlinePaint('bar','rgba(100, 110, 120, 0.12)');
+  const trendBefore=await inlineFacts();
+  await inline.evaluate(value=>{
+    const group=document.createElement('div');
+    const bar=document.createElement('div');
+    bar.id='another';
+    bar.style.background=value;
+    group.append(bar);
+    document.querySelector('.local').append(group);
+  },trend);
+  await inlinePaint('another','rgba(100, 110, 120, 0.12)');
+  assert.equal((await inlineFacts()).styleScans,trendBefore.styleScans);
+  await inline.evaluate(()=>document.querySelector('#tokens').sheet.cssRules[1].style.setProperty('--color-neutral-500','#b4bec8'));
+  await inlinePaint('another','rgba(180, 190, 200, 0.12)');
+  await inlinePaint('bar','rgba(180, 190, 200, 0.12)');
+  const rebound=await inlineFacts();
+  assert.ok(rebound.sheetWalks>trendBefore.sheetWalks && rebound.sheetHits>trendBefore.sheetHits);
+  await inline.evaluate(()=>document.querySelector('#tokens').sheet.cssRules[1].style.removeProperty('--color-neutral-500'));
+  await inlinePaint('bar','rgba(100, 110, 120, 0.12)');
+  await inline.evaluate(()=>{
+    window.detached=document.querySelector('#bar');
+    window.detached.remove();
+    document.querySelector('#another').style.background='red';
+  });
+  await inline.waitForFunction(()=>!window[Symbol.for('deepseek-win7.host.color-mix')].current.facts.expressions);
+  assert.equal((await inlineFacts()).inlineElements,0);
+  assert.equal(await inline.evaluate(()=>window.detached.style.background),trend);
+  await inline.evaluate(()=>document.body.append(window.detached));
+  await inlinePaint('bar','rgba(100, 110, 120, 0.12)');
+  const restored=await inline.evaluate(()=>{
+    window[Symbol.for('deepseek-win7.host.color-mix')].dispose();
+    const style=window.detached.style;
+    return [style.background,style.getPropertyPriority('background'),document.querySelector('#another').style.background];
+  });
+  assert.deepEqual(restored,[trend,'important','red']);
+  result.rows.push({name:'inline-plugin-mix-and-sheet-reuse',trendBefore,rebound,restored});
+  await inline.close();
   const colors=await browser.newPage();
   await colors.setContent(`<style id="palette-sheet">
     :root{--paint:#ff0000;--edge:#000000}

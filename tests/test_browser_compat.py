@@ -70,6 +70,15 @@ def test_worker_adapter_owns_only_recognized_workers_and_releases_resources():
     assert json.loads(result.stdout)['passed']
 
 
+def test_browser_palette_matches_frozen_frontend_and_evaluator():
+    result = subprocess.run([shutil.which('node'), 'scripts/build_browser_palette.mjs', '--check'],
+                            cwd=str(ROOT), capture_output=True, encoding='utf-8', timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report['generated'] > 0
+    assert '__DSH_COLOR_' not in SCRIPT.split('const legacy =', 1)[-1].split('if (legacy)', 1)[0]
+
+
 def test_source_and_python_inject_identical_composed_adapter():
     expression = ('import {browserCompatibilityInput} from "./scripts/browser_compat_input.mjs";'
                   'console.log((await browserCompatibilityInput("dsh/host/browser_compat")).sha256);')

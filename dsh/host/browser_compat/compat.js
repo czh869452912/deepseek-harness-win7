@@ -129,51 +129,8 @@ if (typeof document === 'undefined' || typeof CSS === 'undefined' ||
 /** Host fallback for the pinned bundled two-color sRGB expressions.
  * Original styles stay intact. Native color-mix documents and non-DOM realms
  * allocate no fallback state. The private owner reverses generated effects. */
-function splitTop(value){
- let depth=0,start=0,rows=[];
- for(let index=0;index<value.length;index++){
-  if(value[index]==='(')depth++;else if(value[index]===')')depth--;
-  else if(value[index]===','&&depth===0){rows.push(value.slice(start,index).trim());start=index+1;}
-  if(depth<0)throw new TypeError('Unbalanced color expression');
- }
- if(depth)throw new TypeError('Unbalanced color expression');
- rows.push(value.slice(start).trim());return rows;
-}
-function mix(value,variables,seen=new Set()){
- value=value.trim();
- if(!value){const error=new TypeError('Unset custom color');error.cssInvalid=true;throw error;}
- if(value.startsWith('var(')&&value.endsWith(')')){
-  const parts=splitTop(value.slice(4,-1)),key=parts[0];
-  if(seen.has(key))throw new TypeError('Cyclic custom color');
-  const next=variables[key]?.trim()?variables[key]:parts[1];if(next===undefined){const error=new TypeError('Missing custom color '+key);error.cssInvalid=true;throw error;}
-  return mix(next,variables,new Set([...seen,key]));
- }
- if(value.startsWith('color-mix(')&&value.endsWith(')')){
-  const args=splitTop(value.slice(10,-1));if(args.length!==3||args[0]!=='in srgb')throw new TypeError('Only two sRGB colors supported by this host adapter');
-  const entries=args.slice(1).map(part=>{
-    const match=part.match(/(?:\s+|(?<=\)))([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))%$/);
-    return {color:mix(match?part.slice(0,match.index):part,variables,seen),percent:match?Number(match[1])/100:null};
-  });
-  let [p,q]=entries.map(row=>row.percent);
-  if(p===null&&q===null)p=q=.5;else if(p===null)p=1-q;else if(q===null)q=1-p;
-  if(p<0||q<0||p>1||q>1||p+q<=0)throw new TypeError('Invalid mix percentage');
-  const sum=p+q,multiplier=Math.min(sum,1);p/=sum;q/=sum;
-  const [a,b]=entries.map(row=>row.color),alpha=a[3]*p+b[3]*q;
-  return [...a.slice(0,3).map((component,index)=>alpha?(component*a[3]*p+b[index]*b[3]*q)/alpha:0),alpha*multiplier];
- }
- if(/^transparent$/i.test(value))return [0,0,0,0];
- if(/^white$/i.test(value))return [1,1,1,1];
- if(/^black$/i.test(value))return [0,0,0,1];
- if(/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)){
-  const hex=value.length<=5?[...value.slice(1)].map(digit=>digit+digit):value.slice(1).match(/../g);
-  const channels=hex.map(pair=>parseInt(pair,16)/255);
-  if(channels.length===3)channels.push(1);
-  return channels;
- }
- const rgb=value.match(/^rgba?\(([^)]+)\)$/);if(rgb){const parts=rgb[1].split(',').map(Number);if(parts.length===3)parts.push(1);if(parts.length!==4||parts.some(v=>!Number.isFinite(v)))throw new TypeError('Invalid color');return [...parts.slice(0,3).map(v=>v/255),parts[3]];}
- throw new TypeError('Unobserved color syntax '+value);
-}
-function rgba(color){return `rgba(${color.slice(0,3).map(v=>(v*255).toFixed(8)).join(',')},${color[3].toFixed(8)})`;}
+/*__DSH_COLOR_MATH__*/
+const prepared = new Map(/*__DSH_COLOR_PALETTE__*/);
 
 const sheetCache = new WeakMap();
 function stylesheetURL(link) {
@@ -242,7 +199,9 @@ function scopeElevationRules(managed, externalScopes) {
   let supported = !externalScopes;
   const readable = inspectDocumentStyles(rule => {
     if (rule instanceof CSSStyleRule) {
-      const {style, selectorText} = rule;
+      const {style} = rule;
+      if (!style.cssText.includes(prefix)) return;
+      const {selectorText} = rule;
       if ((selectorText === original || selectorText === managed.get(rule)) &&
           style.length === derived.length &&
           style.getPropertyValue(derived[0]).trim() === `0 0 0 0.5px var(${prefix}stroke-color)` &&
@@ -271,18 +230,70 @@ function scopeElevationRules(managed, externalScopes) {
   }
 }
 
+// Verify the actual, active declarations. A bundle hash or the theme
+// attribute alone cannot establish the value of a locally rebound token.
+function themeDefinitions(own) {
+  const light = new Map(), dark = new Map(), blocked = new Set(), opaque = new Set();
+  const readable = inspectDocumentStyles(rule => {
+    const sheet = rule.parentStyleSheet;
+    if (own.has(sheet?.ownerNode)) return;
+    if (!(rule instanceof CSSStyleRule)) {
+      if (rule instanceof CSSKeyframesRule || /^@property\b/.test(rule.cssText)) {
+        for (const name of rule.cssText.match(/--[\w-]+/g) ?? []) {blocked.add(name); opaque.add(name);}
+      }
+      return;
+    }
+    const table = rule.selectorText === 'body' ? light :
+      rule.selectorText === 'body[data-ds-dark-theme]' ? dark : null;
+    for (const key of rule.style) {
+      if (!key.startsWith('--')) continue;
+      const value = rule.style.getPropertyValue(key).trim();
+      if (value !== 'transparent') opaque.add(key);
+      if (!table || rule.parentRule || sheet.ownerRule || sheet.disabled || sheet.media.mediaText ||
+          rule.style.getPropertyPriority(key) || (table.has(key) && table.get(key) !== value)) blocked.add(key);
+      else table.set(key, value);
+    }
+  });
+  if (!readable) return null;
+  for (const element of document.querySelectorAll('[style*="--"],' + escapedInlineDeclarations)) {
+    for (const name of element.style ?? []) if (name.startsWith('--')) {
+      blocked.add(name);
+      opaque.add(name);
+    }
+  }
+  function resolve(key, night, used) {
+    const seen = new Set();
+    while (!seen.has(key)) {
+      used.add(key);
+      if (blocked.has(key)) return;
+      seen.add(key);
+      const value = (night ? dark.get(key) : undefined) ?? light.get(key);
+      const alias = /^var\((--[\w-]+)\)$/.exec(value);
+      if (!alias) return value;
+      key = alias[1];
+    }
+  }
+  return {resolve, opaque};
+}
+
 function indexPaletteScopes(tokens, externalScopes) {
   if (externalScopes) return null;
-  const sources = new Set([':root', '[style*="container" i]', escapedInlineDeclarations]);
+  const sources = new Set([':root', escapedInlineDeclarations]);
   const dependencies = new Set(tokens), rules = [], definitions = new Map(), other = [];
   const readable = inspectDocumentStyles(rule => {
     if (!(rule instanceof CSSStyleRule)) {other.push(rule); return;}
-    rules.push(rule);
-    for (const name of rule.style) if (name.startsWith('--')) {
+    // Walk declarations once instead of probing every property on every rule.
+    const keys = [];
+    let container = false;
+    for (const name of rule.style) {
+      if (name === 'container-type') container = true;
+      if (!name.startsWith('--')) continue;
+      keys.push(name);
       let values = definitions.get(name);
       if (!values) definitions.set(name, values = []);
       values.push(rule.style.getPropertyValue(name));
     }
+    if (keys.length || container) rules.push({rule, keys, container});
   });
   let cacheable = readable;
   for (const token of dependencies) for (const value of definitions.get(token) ?? []) {
@@ -290,12 +301,20 @@ function indexPaletteScopes(tokens, externalScopes) {
     for (const match of value.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) dependencies.add(match[1]);
   }
   for (const token of dependencies) sources.add(`[style*="${token}"]`);
-  const tokenNames = [...dependencies], selectors = new Set();
-  const mayDefineScope = style => style.getPropertyValue('container-type') ||
-    tokenNames.some(token => style.getPropertyValue(token));
+  const selectors = new Set();
   if (!readable) return null;
-  for (const rule of rules) {
-    if (!mayDefineScope(rule.style)) continue;
+  const definesColor = key => dependencies.has(key);
+  // A layout container cannot change a palette unless one of its queries
+  // participates in the active color dependency graph.
+  const needsContainers = rules.some(({rule, keys}) => {
+    for (let parent = rule.parentRule; parent; parent = parent.parentRule) {
+      if (typeof CSSContainerRule === 'undefined' || parent instanceof CSSContainerRule) return keys.some(definesColor);
+    }
+    return false;
+  });
+  if (needsContainers) sources.add('[style*="container" i]');
+  for (const {rule, keys, container} of rules) {
+    if (!(needsContainers && container) && !keys.some(definesColor)) continue;
     const selector = rule.selectorText;
     if (/::|:(?:before|after|first-letter|first-line)\b/.test(selector) ||
         !CSS.supports(`selector(:is(${selector}))`)) return null;
@@ -303,10 +322,24 @@ function indexPaletteScopes(tokens, externalScopes) {
     sources.add(selector); selectors.add(selector);
   }
   for (const rule of other) if (
-    (rule instanceof CSSKeyframesRule && Array.from(rule.cssRules).some(frame => mayDefineScope(frame.style))) ||
-    (/^@property\b/.test(rule.cssText) && tokenNames.some(token => rule.cssText.includes(token)))
+    (rule instanceof CSSKeyframesRule && Array.from(rule.cssRules).some(frame => Array.from(frame.style).some(definesColor))) ||
+    (/^@property\b/.test(rule.cssText) && [...dependencies].some(token => rule.cssText.includes(token)))
   ) return null;
-  return {dependencies, selector: [...sources].join(', '), selectors: [...selectors], cacheable};
+  // For descendant/child selectors, a mutation can only affect the
+  // changed subtree. Keep the general path for siblings, :has(), :empty,
+  // escaped names and other selector forms we cannot bound.
+  const local = [...selectors].every(selector => selector.split(',').every(part =>
+    part.replace(/:not\(\.[\w-]+\)|:not\(:read-write\)|:focus-visible|:root/g, '')
+      .replace(/\[[\w-]+(?:="[\w-]+")?\]/g, '').match(/^[\w.# >-]*$/)));
+  const interactive = [...selectors].some(selector =>
+    /:|\\/.test(selector.replace(/:not\(\.[\w-]+\)|:not\(:read-write\)|:focus-visible|:focus-within|:focus|:root/g, '')));
+  const focus = [...selectors].some(selector => selector.includes(':focus'));
+  const attributes = new Set();
+  for (const selector of selectors) {
+    for (const match of selector.matchAll(/\[([\w-]+)/g)) attributes.add(match[1]);
+  }
+  return {dependencies, selector: [...sources].join(', '), selectors: [...selectors],
+    cacheable, local, interactive, focus, attributes};
 }
 
 let externalScopes = false;
@@ -314,6 +347,11 @@ function installColorMix() {
   if (CSS.supports('color', 'color-mix(in srgb, red, blue)')) return {active: false, dispose() {}};
   let expressions = new Map(), active = new Map(), serial = 0, pending = false;
   const originals = new Map(), own = new WeakSet(), tokens = new Set();
+  const themeSheet = document.createElement('style');
+  own.add(themeSheet);
+  const themeKeys = new Set();
+  let theme = null;
+  const projectedNames = new Map();
   const loadedLinks = new WeakMap(), elevationRules = new Map();
   const resolvedPalettes = new Map();
   const saved = new WeakMap(), mediaListeners = new Map();
@@ -324,7 +362,8 @@ function installColorMix() {
   const written = new WeakMap(), properties = new WeakMap(), scopes = new Set(), errorKeys = new Set();
   const facts = {styles: 0, activeStyles: 0, styleScans: 0, expressions: 0, refreshes: 0, paletteResolutions: 0,
     invalidScopes: 0, mediaScans: 0, maxRefreshMs: 0, visited: 0, indexedScopes: false,
-    unchangedScopes: 0, disposed: false, errors: []};
+    interactionEvents: [], cascaded: 0, styleMs: 0, indexMs: 0, preparedHits: 0, dynamicMixes: 0, scopeQueries: 0, scopeMatches: 0, fullScans: 0, computedReads: 0, tokenReads: 0,
+    lastRefreshMs: 0, unchangedScopes: 0, disposed: false, errors: []};
   const containers = new Map();
   let unmeasured = 0;
   const containerObserver = typeof ResizeObserver === 'function' && new ResizeObserver(entries => {
@@ -358,6 +397,21 @@ function installColorMix() {
       previous.type = type;
     }
   }
+  function project(expression, name) {
+    if (!theme) return false;
+    const variants = prepared.get(expression);
+    if (!variants) return false;
+    const used = new Set();
+    const match = night => variants.find(([inputs]) =>
+      inputs.every(([key, value]) => theme.resolve(key, night, used) === value));
+    const light = match(false), dark = match(true);
+    for (const key of used) themeKeys.add(key);
+    if (!light || !dark) return false;
+    theme.light.push(name + ':' + light[1]);
+    if (light[1] !== dark[1]) theme.dark.push(name + ':' + dark[1]);
+    facts.preparedHits++;
+    return true;
+  }
   function transcribe(text) {
     let out = '', from = 0, index;
     while ((index = text.indexOf('color-mix(', from)) >= 0) {
@@ -368,7 +422,18 @@ function installColorMix() {
         end++;
       }
       if (depth) return text;
-      const expression = text.slice(index, end);
+      let expression = text.slice(index, end);
+      // Mixing an already transparent override with transparent always
+      // stays transparent. Let CSS handle the override (including focus),
+      // and mix just the fallback token when no override exists.
+      const optional = /^color-mix\(in srgb,\s*var\((--[\w-]+),\s*(var\(--[\w-]+\))\)\s+(\d+)%\s*,\s*transparent\)$/.exec(expression);
+      if (optional) themeKeys.add(optional[1]);
+      const passthrough = optional && theme && Number(optional[3]) <= 100 &&
+        !theme.opaque.has(optional[1]) && optional[1];
+      if (passthrough) {
+        themeKeys.add(passthrough);
+        expression = 'color-mix(in srgb, ' + optional[2] + ' ' + optional[3] + '%, transparent)';
+      }
       const dependencies = expression.match(/--[a-zA-Z0-9_-]+/g) || [];
       let replacement;
       if (!dependencies.length) {
@@ -376,10 +441,16 @@ function installColorMix() {
         catch {}
       }
       if (replacement === undefined) {
-        if (!active.has(expression)) active.set(expression, expressions.get(expression) ?? '--dsh-host-mix-' + serial++);
-        for (const token of dependencies) tokens.add(token);
+        if (!active.has(expression)) {
+          const name = expressions.get(expression) ?? projectedNames.get(expression) ?? '--dsh-host-mix-' + serial++;
+          active.set(expression, name);
+          if (!project(expression, name)) {
+            for (const token of dependencies) tokens.add(token);
+          } else theme.projected.add(expression);
+        }
         replacement = 'var(' + active.get(expression) + ')';
       }
+      if (passthrough) replacement = 'var(' + passthrough + ',' + replacement + ')';
       out += text.slice(from, index) + replacement;
       from = end;
     }
@@ -387,6 +458,10 @@ function installColorMix() {
   }
   function styles() {
     stylesDirty = false; facts.styleScans++;
+    const started = performance.now();
+    themeKeys.clear();
+    theme = !externalScopes && themeDefinitions(own);
+    if (theme) Object.assign(theme, {light: [], dark: [], projected: new Set()});
     resolvedPalettes.clear();
     active = new Map(); tokens.clear();
     function source(original) {
@@ -425,7 +500,21 @@ function installColorMix() {
       const disabled = Boolean(original.disabled || original.sheet?.disabled);
       if (clone.sheet && clone.sheet.disabled !== disabled) clone.sheet.disabled = disabled;
     }
+    projectedNames.clear();
+    facts.cascaded = theme ? theme.projected.size : 0;
+    if (facts.cascaded) {
+      const css = 'body{' + theme.light.join(';') + '}body[data-ds-dark-theme]{' + theme.dark.join(';') + '}';
+      if (themeSheet.textContent !== css) themeSheet.textContent = css;
+      if (!themeSheet.isConnected) document.head.append(themeSheet);
+      for (const expression of theme.projected) {
+        projectedNames.set(expression, active.get(expression));
+        active.delete(expression);
+      }
+    } else themeSheet.remove();
+    theme = null;
     expressions = active;
+    const indexed = performance.now();
+    facts.styleMs += indexed - started;
     facts.expressions = expressions.size; facts.activeStyles = originals.size;
     changingElevation = true;
     try {scopeElevationRules(elevationRules, externalScopes);}
@@ -433,6 +522,8 @@ function installColorMix() {
     scopeIndex = expressions.size ? indexPaletteScopes(tokens, externalScopes) : null;
     paletteState = null;
     facts.indexedScopes = scopeIndex !== null;
+    facts.indexMs += performance.now() - indexed;
+    observeChanges();
   }
   function release(element, name) {
     const values = saved.get(element), previous = values?.get(name);
@@ -478,6 +569,15 @@ function installColorMix() {
     const mustRead = forceRefresh;
     forceRefresh = false;
     const started = performance.now();
+    facts.visited = 0;
+    try {refreshScopes(mustRead);}
+    finally {
+      syncInteractions();
+      facts.lastRefreshMs = performance.now() - started;
+      facts.maxRefreshMs = Math.max(facts.maxRefreshMs, facts.lastRefreshMs);
+    }
+  }
+  function refreshScopes(mustRead) {
     const adopted = Boolean(document.adoptedStyleSheets?.length);
     if (adopted !== hasAdoptedStyles) {
       hasAdoptedStyles = adopted;
@@ -494,6 +594,9 @@ function installColorMix() {
     for (const element of scopes) if (!element.isConnected) clear(element);
     for (const element of containers.keys()) if (!element.isConnected) trackContainer(element, 'normal');
     const elements = document.querySelectorAll(scopeIndex?.selector ?? '*');
+    facts.scopeQueries++;
+    facts.scopeMatches += elements.length;
+    if (!scopeIndex) facts.fullScans++;
     const state = paletteFingerprint(elements), previousState = paletteState;
     paletteState = state;
     if (!mustRead && state && previousState?.size === state.size &&
@@ -505,7 +608,6 @@ function installColorMix() {
     const tokenNames = [...tokens];
     const values = new Array(tokenNames.length);
     const snapshots = [];
-    facts.visited = 0;
     // CSS custom properties inherit their computed value. Walk only possible
     // declarations and query containers in normal DOM order, then use the
     // closest indexed ancestor as the parent palette through unindexed nodes.
@@ -513,6 +615,8 @@ function installColorMix() {
     for (const element of elements) {
       facts.visited++;
       if (!element.style || element.tagName === 'STYLE' || element.tagName === 'SCRIPT') continue;
+      facts.computedReads++;
+      facts.tokenReads += tokenNames.length;
       const computed = getComputedStyle(element);
       if (containerObserver) trackContainer(element, computed.containerType);
       let parent = element.parentElement;
@@ -559,6 +663,16 @@ function installColorMix() {
         const variables = Object.fromEntries(tokenNames.map((token, index) => [token, palette.values[index]]));
         palette.colors = new Map();
         for (const [expression, name] of expressions) {
+          // Never select by theme name alone. Plugins can rebind any token
+          // locally. Match the exact expression and all computed inputs.
+          const match = prepared.get(expression)?.find(([inputs]) =>
+            inputs.every(([key, value]) => variables[key] === value));
+          if (match) {
+            facts.preparedHits++;
+            palette.colors.set(name, match[1]);
+            continue;
+          }
+          facts.dynamicMixes++;
           try {palette.colors.set(name, rgba(mix(expression, variables)));}
           catch (error) {
             palette.colors.set(name, null);
@@ -593,7 +707,6 @@ function installColorMix() {
       }
       written.set(element, element.getAttribute('style'));
     }
-    facts.maxRefreshMs = Math.max(facts.maxRefreshMs, performance.now() - started);
   }
   function schedule() {
     if (disposed || pending) return;
@@ -667,7 +780,7 @@ function installColorMix() {
   });
   for (const name of ['setProperty', 'removeProperty', 'cssText']) {
     observeCSSOM(CSSStyleDeclaration.prototype, name, name === 'cssText' ? 'set' : 'value', (style, [text]) => {
-      if (style.parentRule && (name === 'cssText' || tokens.has(text) || scopeIndex?.dependencies.has(text) ||
+      if (style.parentRule && (name === 'cssText' || themeKeys.has(text) || tokens.has(text) || scopeIndex?.dependencies.has(text) ||
           text === 'container' || text === 'container-type' || text === 'container-name' ||
           typeof text === 'string' && text.startsWith('--dsw-elevation-'))) {
         changedRule(style.parentRule);
@@ -707,10 +820,54 @@ function installColorMix() {
     return changed.length > 0 && changed.every(node => node.matches?.(menuSurfaces));
   }
   function onInteraction(event) {
+    if (!expressions.size) return;
     if (event.target.closest?.(menuSurfaces + ',' + menuTriggers)) scheduleMenuRefresh();
     else schedule();
   }
+  function touchesPalette(record) {
+    if (!expressions.size) return false;
+    if (!paletteState || !scopeIndex?.local || unmeasured) return true;
+    if (record.type === 'attributes') {
+      const node = record.target;
+      if (paletteState.has(node) || node.matches(scopeIndex.selector)) return true;
+      if (record.attributeName === 'style' && !scopeIndex.attributes.has('style')) return false;
+      if (!node.childElementCount) return false;
+      for (const element of paletteState.keys()) if (node.contains(element)) return true;
+      return !!node.querySelector(scopeIndex.selector);
+    }
+    if (record.type !== 'childList') return false;
+    for (const node of record.removedNodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      for (const element of paletteState.keys()) if (node.contains(element)) return true;
+    }
+    for (const node of record.addedNodes) {
+      if (node.nodeType === Node.ELEMENT_NODE &&
+          (node.matches(scopeIndex.selector) || node.querySelector(scopeIndex.selector))) return true;
+    }
+    return false;
+  }
+  // Recheck the static proof if an inline declaration changes the cascade.
+  // Track removal as well so an unloaded plugin can return to native CSS.
+  function changesTheme(record) {
+    if (record.type === 'attributes' && record.attributeName === 'style') {
+      const previous = record.oldValue ?? '', next = record.target.getAttribute('style') ?? '';
+      if (previous === next || written.get(record.target) === next) return false;
+      if (!previous.includes('--') && !next.includes('--') && !previous.includes('\\') && !next.includes('\\')) return false;
+      if (previous.includes('\\') || next.includes('\\')) return true;
+      return (previous + ';' + next).match(/--[\w-]+(?=\s*:)/g)?.some(key => themeKeys.has(key));
+    }
+    if (record.type !== 'childList') return false;
+    const selector = '[style*="--"],' + escapedInlineDeclarations;
+    for (const node of [...record.addedNodes, ...record.removedNodes]) {
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      const changed = el => Array.from(el.style ?? []).some(key => themeKeys.has(key));
+      if (changed(node)) return true;
+      for (const el of node.querySelectorAll(selector)) if (changed(el)) return true;
+    }
+    return false;
+  }
   const observer = new MutationObserver(records => {
+    if (themeKeys.size && records.some(changesTheme)) invalidateStyles();
     if (records.some(record => !own.has(record.target) && (
         record.target.matches?.('style,link,base') ||
         (record.type === 'characterData' && !own.has(record.target.parentElement) &&
@@ -730,14 +887,34 @@ function installColorMix() {
       }
       if (record.type === 'attributes' && record.attributeName === 'style' && written.get(record.target) === record.target.getAttribute('style')) continue;
       if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every(node => own.has(node))) continue;
+      if (!touchesPalette(record)) continue;
       if (!isMenuMutation(record)) {schedule(); return;}
       menuChanged = true;
     }
     if (menuChanged) scheduleMenuRefresh();
   });
-  observer.observe(document, {subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true,
-    attributeFilter: ['class', 'style', 'dir', 'href', 'rel', 'media', 'type', 'title', 'nonce', 'disabled', 'data-theme', 'data-dsw-theme', 'data-ds-dark-theme']});
-  for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.addEventListener(event, onInteraction, true);
+  function observeChanges() {
+    const attributeFilter = new Set(['class', 'style', 'id', 'dir', 'href', 'rel', 'media', 'type', 'title',
+      'nonce', 'disabled', 'data-theme', 'data-dsw-theme', 'data-ds-dark-theme']);
+    for (const name of scopeIndex?.attributes ?? []) attributeFilter.add(name);
+    observer.observe(document, {subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributeOldValue: true,
+      attributes: true, attributeFilter: [...attributeFilter]});
+  }
+  observeChanges();
+  const focusEvents = ['focusin', 'focusout'];
+  const allEvents = ['pointerover', 'pointerout', ...focusEvents];
+  const noEvents = [];
+  function syncInteractions() {
+    // Unknown providers and untracked inline dependencies need conservative
+    // invalidation. Static theme declarations need no document listeners.
+    const events = !expressions.size ? noEvents :
+      !paletteState || scopeIndex.interactive ? allEvents :
+      scopeIndex.focus ? focusEvents : noEvents;
+    if (facts.interactionEvents === events) return;
+    for (const event of facts.interactionEvents) document.removeEventListener(event, onInteraction, true);
+    for (const event of events) document.addEventListener(event, onInteraction, true);
+    facts.interactionEvents = events;
+  }
   window.addEventListener('resize', scheduleFull);
   for (const event of ['beforeprint', 'afterprint']) window.addEventListener(event, scheduleFull);
   function dispose() {
@@ -750,13 +927,15 @@ function installColorMix() {
       Object.defineProperty(sheetPrototype, 'disabled', disabledProperty);
     }
     for (const restore of restoreRuleMethods) restore();
-    for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.removeEventListener(event, onInteraction, true);
+    for (const event of facts.interactionEvents) document.removeEventListener(event, onInteraction, true);
+    facts.interactionEvents = noEvents;
     window.removeEventListener('resize', scheduleFull);
     for (const event of ['beforeprint', 'afterprint']) window.removeEventListener(event, scheduleFull);
     for (const media of mediaListeners.values()) media.removeEventListener('change', scheduleFull);
     mediaListeners.clear();
     for (const [rule, selector] of elevationRules) if (rule.selectorText === selector) rule.selectorText = 'body, body *';
     elevationRules.clear();
+    themeSheet.remove(); themeKeys.clear();
     for (const clone of originals.values()) clone.remove(); originals.clear();
     for (const element of [...scopes]) clear(element);
     expressions.clear(); active.clear(); tokens.clear(); resolvedPalettes.clear();
@@ -784,211 +963,119 @@ manager.install();
 })();
 
 (() => {
-  if (typeof document === 'undefined' || CSS.supports('anchor-name: --dsh-native') ||
-      !CSS.supports('contain-intrinsic-block-size', 'auto 1px')) return;
-
-  const marker = '--dsh-host-history-block-size';
-  const measuredAttribute = 'data-dsh-host-history-sized';
-  const scrollSelector = '[data-conversation-scroll]';
-  const flow = ':is([data-chat-flow], [data-slot="conversation.chat.flow"])';
-  // These seats carry the upstream chat flow identities. Process groups and
-  // rows supplied by other surfaces keep their ordinary layout.
-  const seat = `[data-chat-flow-key][data-chat-turn]:is([data-chat-flow-kind="user"],
-    [data-chat-group-part="response"],[data-chat-flow-kind="turn-process"],[data-chat-flow-kind="turn-tail"])`;
-  const row = `${flow} > ${seat}`;
-  const eligible = `${row}:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden])`;
-  const richContent = '.md-table-wide,img,svg[data-mermaid],video,iframe,canvas,[contenteditable],[data-menu-material]';
+  if (typeof document === 'undefined' || CSS.supports('anchor-name: --dsh-native')) return;
   const overlay = 'data-conversation-composer-overlay';
   const following = 'data-chat-following-tail';
   // Mirror three stable conversation states so old Blink does not walk
   // the editor and transcript subtrees to invalidate ancestor :has() rules.
   const predicates = [
     {pattern: /(\.[\w-]+):has\(\[data-conversation-composer-overlay\]\)/g,
-      attribute: 'data-dsh-host-composer-overlay', source: `[${overlay}]`, bindings: new Map()},
+      attribute: 'data-dsh-host-composer-overlay', source: `[${overlay}]`},
     {pattern: /(\[data-conversation-scroll\]):has\((\.[\w-]+)\)/g,
-      property: 'overscroll-behavior-y', attribute: 'data-dsh-host-chat-scroll', bindings: new Map()},
+      property: 'overscroll-behavior-y', attribute: 'data-dsh-host-chat-scroll'},
     {pattern: /(\[data-conversation-scroll\]):has\((\.[\w-]+\[data-chat-following-tail\])\)/g,
-      property: 'overflow-anchor', attribute: 'data-dsh-host-chat-tail', source: `[${following}]`, bindings: new Map(), double: true},
+      property: 'overflow-anchor', attribute: 'data-dsh-host-chat-tail', source: `[${following}]`, double: true},
   ];
+  // Keep independent markers for unrelated :has() arguments, including
+  // rules loaded later by plugins. Drop their ownership with the stylesheet.
   const localized = new Map();
-  function syncPredicate(predicate) {
+  const bindings = new Set();
+  let serial = 0;
+  function sync(binding) {
     const next = new Set();
-    for (const [target, sources] of predicate.bindings) {
-      for (const element of document.querySelectorAll(target)) {
-        if ([...sources].some(source => element.querySelector(source))) next.add(element);
-      }
+    for (const element of document.querySelectorAll(binding.target)) {
+      if (element.querySelector(binding.source)) next.add(element);
     }
-    for (const element of predicate.marked ?? []) if (!next.has(element)) element.removeAttribute(predicate.attribute);
-    for (const element of next) if (!predicate.marked?.has(element)) element.setAttribute(predicate.attribute, '');
-    predicate.marked = next;
+    for (const element of binding.marked) if (!next.has(element)) element.removeAttribute(binding.attribute);
+    for (const element of next) if (!binding.marked.has(element)) element.setAttribute(binding.attribute, '');
+    binding.marked = next;
+  }
+  function release(rule, row) {
+    if (rule.selectorText === row.selector) rule.selectorText = row.original;
+    for (const binding of row.owned) {
+      for (const element of binding.marked) element.removeAttribute(binding.attribute);
+      bindings.delete(binding);
+    }
+    localized.delete(rule);
   }
   function localize(sheet) {
     const rules = sheet?.cssRules;
     if (!rules) return;
-    let changed = false;
     function visit(list) {
       for (const rule of list) {
         if (rule instanceof CSSGroupingRule) {visit(rule.cssRules); continue;}
         const original = rule.selectorText;
         if (!original?.includes(':has(')) continue;
         let selector = original;
+        const owned = [];
         for (const predicate of predicates) {
           if (predicate.property && rule.style.getPropertyValue(predicate.property).trim() !== 'none') continue;
           selector = selector.replace(predicate.pattern, (_, target, source) => {
-            let sources = predicate.bindings.get(target);
-            if (!sources) predicate.bindings.set(target, sources = new Set());
-            sources.add(typeof source === 'string' ? source : predicate.source);
-            const marker = `[${predicate.attribute}]`;
+            const attribute = predicate.attribute + '-' + ++serial;
+            owned.push({attribute, target, source: typeof source === 'string' ? source : predicate.source,
+              marked: new Set()});
+            const marker = '[' + attribute + ']';
             return target + (predicate.double ? marker + marker : marker);
           });
         }
         if (selector !== original) {
-          localized.set(rule, [original, selector, sheet]);
           rule.selectorText = selector;
-          changed = true;
+          localized.set(rule, {original, selector, sheet, owned});
+          for (const binding of owned) {bindings.add(binding); sync(binding);}
         }
       }
     }
     visit(rules);
-    return changed;
   }
   function localizeNode(node) {
     if (!(node instanceof Element) || !node.sheet) return;
     try {
-      if (localize(node.sheet)) for (const predicate of predicates) syncPredicate(predicate);
+      localize(node.sheet);
     }
     catch (error) {if (error.name !== 'SecurityError') throw error;}
   }
   function localizeLoaded(event) {
     if (event.target instanceof HTMLLinkElement) localizeNode(event.target);
   }
-  function affectsPredicate(node, predicate) {
-    for (const [target, sources] of predicate.bindings) {
-      if (node.matches(target) || node.querySelector(target)) return true;
-      for (const source of sources) if (node.matches(source) || node.querySelector(source)) return true;
-    }
-    return false;
-  }
-  const sheet = document.createElement('style');
-  sheet.textContent = `@media screen {
-    [${measuredAttribute}]:not(:nth-last-child(-n+10),[hidden],[data-turn-process-hidden],:hover,:focus-within) {
-      content-visibility: auto;
-      contain-intrinsic-block-size: auto var(${marker});
-    }
-  }`;
-
-  // Capture the natural block size before handing off to Chromium. The scroll
-  // owner can keep using the original row boxes for history paging and jumps.
-  const sized = new Set(), scrollports = new Map();
-  let pending = 0;
-  function measure() {
-    pending = 0;
-    for (const element of sized) if (!element.closest(scrollSelector) || !element.matches(row)) release(element);
-    const measured = [];
-    for (const port of scrollports.keys()) {
-      for (const element of port.querySelectorAll(eligible)) {
-        if (sized.has(element) || element.querySelector(richContent)) continue;
-        const style = getComputedStyle(element);
-        let height = parseFloat(style.blockSize);
-        if (style.boxSizing === 'border-box') {
-          height -= parseFloat(style.paddingBlockStart) + parseFloat(style.paddingBlockEnd) +
-            parseFloat(style.borderBlockStartWidth) + parseFloat(style.borderBlockEndWidth);
-        }
-        if (height > 0) measured.push([element, height]);
-      }
-    }
-    for (const [element, height] of measured) {
-      element.style.setProperty(marker, height + 'px');
-      element.setAttribute(measuredAttribute, '');
-      sized.add(element);
-    }
-  }
-  function schedule() {
-    if (!pending) pending = requestAnimationFrame(measure);
-  }
-  function release(element) {
-    if (!sized.delete(element)) return;
-    element.removeAttribute(measuredAttribute);
-    element.style.removeProperty(marker);
-  }
-  const sizes = new ResizeObserver(entries => {
-    for (const {target, contentRect} of entries) {
-      const width = contentRect.width, previous = scrollports.get(target);
-      if (previous && previous !== width) {
-        for (const element of sized) if (target.contains(element)) release(element);
-        schedule();
-      }
-      scrollports.set(target, width);
-    }
-  });
-  function syncScrollports() {
-    for (const port of scrollports.keys()) if (!port.isConnected) {
-      sizes.unobserve(port);
-      scrollports.delete(port);
-    }
-    for (const port of document.querySelectorAll(scrollSelector)) if (!scrollports.has(port)) {
-      scrollports.set(port, 0);
-      sizes.observe(port);
-    }
-    for (const element of sized) if (!element.isConnected) release(element);
-    schedule();
+  function affects(node, {target, source}) {
+    return node.matches(target) || node.matches(source) || node.querySelector(target) || node.querySelector(source);
   }
   const changes = new MutationObserver(records => {
-    const changedPredicates = new Set();
-    for (const {target, addedNodes, removedNodes, attributeName} of records) {
+    const dirty = new Set();
+    for (const {target, addedNodes, removedNodes, attributeName, oldValue} of records) {
       const nodes = [...addedNodes, ...removedNodes].filter(node => node.nodeType === 1);
-      for (const predicate of predicates) {
-        if ((attributeName && predicate.source === `[${attributeName}]`) ||
-            nodes.some(node => affectsPredicate(node, predicate))) changedPredicates.add(predicate);
+      for (const binding of bindings) {
+        if (attributeName === 'class') {
+          // Only a class named by this predicate can change its membership.
+          const name = (binding.target + binding.source).match(/\.([\w-]+)/)?.[1];
+          if (name && target.classList.contains(name) !== (oldValue ?? '').split(/\s+/).includes(name)) dirty.add(binding);
+        } else if (attributeName) {
+          const key = '[' + attributeName + ']';
+          if (binding.target === key || binding.source.includes(key)) dirty.add(binding);
+        } else if (nodes.some(node => affects(node, binding))) dirty.add(binding);
       }
       if (target.nodeType === 1) localizeNode(target);
       else if (target.parentElement?.tagName === 'STYLE') localizeNode(target.parentElement);
       for (const node of addedNodes) localizeNode(node);
-      if ([...addedNodes, ...removedNodes].some(node => node.nodeType === 1 &&
-          (node.matches(scrollSelector) || node.querySelector(scrollSelector)))) syncScrollports();
-      const element = target.nodeType === 1 ? target : target.parentElement;
-      if (!element || element.closest('[data-step-process]')) continue;
-      if (element.matches(flow)) schedule();
-      const updated = element.closest(seat);
-      if (updated && sized.has(updated)) {release(updated); schedule();}
     }
-    for (const predicate of changedPredicates) syncPredicate(predicate);
-    if (changedPredicates.size) for (const [rule, [, , sheet]] of localized) {
-      if (sheet.ownerNode && !sheet.ownerNode.isConnected) localized.delete(rule);
+    for (const [rule, row] of localized) {
+      const owner = row.sheet.ownerNode;
+      if (!owner?.isConnected || owner.sheet !== row.sheet || rule.parentStyleSheet !== row.sheet) release(rule, row);
     }
+    for (const binding of dirty) if (bindings.has(binding)) sync(binding);
   });
-  function fontsChanged() {
-    for (const element of sized) release(element);
-    schedule();
-  }
   function start() {
-    document.head.append(sheet);
     for (const node of document.querySelectorAll('style,link[rel~="stylesheet"]')) localizeNode(node);
     changes.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['contenteditable', 'data-menu-material', 'data-mermaid', overlay, following]});
+      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll']});
     document.addEventListener('load', localizeLoaded, true);
-    document.fonts.addEventListener('loadingdone', fontsChanged);
-    syncScrollports();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});
   else start();
   window.addEventListener('pagehide', () => {
     changes.disconnect();
-    sizes.disconnect();
     document.removeEventListener('load', localizeLoaded, true);
-    document.fonts.removeEventListener('loadingdone', fontsChanged);
-    cancelAnimationFrame(pending);
-    pending = 0;
-    for (const element of sized) release(element);
-    scrollports.clear();
-    for (const [rule, [original, selector]] of localized) if (rule.selectorText === selector) rule.selectorText = original;
-    localized.clear();
-    for (const predicate of predicates) {
-      for (const element of predicate.marked ?? []) element.removeAttribute(predicate.attribute);
-      predicate.marked = undefined;
-      predicate.bindings.clear();
-    }
-    sheet.remove();
+    for (const [rule, row] of localized) release(rule, row);
   });
   window.addEventListener('pageshow', event => {if (event.persisted) start();});
 })();

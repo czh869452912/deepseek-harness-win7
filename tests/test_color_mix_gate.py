@@ -35,3 +35,21 @@ def test_css_qualification_refuses_incomplete_or_changed_observations(browser, d
     elif damage == 'prior-owner': phase['cssLifecycle']['preserved']['priority'] = ''
     with pytest.raises(ValueError, match='CSS color-mix'):
         validate_phase(phase, legacy=browser == 'native108')
+
+
+@pytest.mark.parametrize('events', [[], ['focusin', 'focusout']])
+def test_conditional_palette_listener_ownership(events):
+    phase = copy.deepcopy(observations()['native108']['phases'][0])
+    listeners = phase['cssListenerOwnership']
+    listeners.update(version=2, interactionEvents=events)
+    for state in ['before', 'restored']:
+        current = listeners[state]['document']
+        for event in ['pointerover', 'pointerout', 'focusin', 'focusout']:
+            if event not in events:
+                current[event] -= 1
+                if not current[event]:
+                    del current[event]
+    validate_phase(phase, legacy=True)
+    listeners['removed']['document']['pointerover'] = 999
+    with pytest.raises(ValueError, match='CSS color-mix'):
+        validate_phase(phase, legacy=True)

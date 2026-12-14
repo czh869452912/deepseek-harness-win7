@@ -17,6 +17,13 @@ def script():
     base = parser.decode('utf-8') + '\n' + (directory / 'compat.js').read_text(encoding='utf-8')
     workers = (directory / 'worker.js').read_text(encoding='utf-8')
     workers = workers.replace('__DSH_REALM_CODE__', json.dumps(base, ensure_ascii=False))
+    # Color data is only used in documents. Keep it out of the Worker bootstrap.
+    palette = json.loads((directory / 'palette.json').read_text(encoding='utf-8'))
+    math = (directory / 'color-math.js').read_text(encoding='utf-8')
+    if palette['version'] != 1 or hashlib.sha256(math.encode('utf-8')).hexdigest() != palette['math']:
+        raise RuntimeError('browser palette differs from the color evaluator')
+    rows = json.dumps(palette['rows'], ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
+    base = base.replace('/*__DSH_COLOR_MATH__*/', math).replace('/*__DSH_COLOR_PALETTE__*/', rows)
     anchor_manifest = json.loads((directory / 'anchor-input.json').read_text(encoding='utf-8'))
     anchors = (directory / 'anchor.js').read_bytes()
     if (len(anchors) != anchor_manifest['output']['bytes'] or

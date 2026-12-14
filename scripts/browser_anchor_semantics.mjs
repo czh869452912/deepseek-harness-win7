@@ -299,8 +299,17 @@ try{
       !document.querySelector('.BB20QW_moreMenu').hasAttribute('data-dsh-menu-position');
   });
   await sidebar.evaluate(()=>{
-    document.querySelector('.BB20QW_moreMenu').remove();
     document.querySelector('.other').remove();
+  });
+  await sidebar.waitForFunction(()=>{
+    const state=window.__dshAnchorCompatibility;
+    const rect=document.querySelector('.BB20QW_moreMenu').getBoundingClientRect();
+    return state.localTarget && !state.active && !state.observers && !state.targets &&
+      state.vendorExits===1 && state.documentQueries>state.checks &&
+      Math.abs(rect.left-400)<1 && Math.abs(rect.top-421)<1;
+  },null,{timeout:3000});
+  await sidebar.evaluate(()=>{
+    document.querySelector('.BB20QW_moreMenu').remove();
   });
   await sidebar.waitForFunction(()=>{
     const state=window.__dshAnchorCompatibility;
@@ -414,6 +423,123 @@ try{
       args[0]==='color'&&args[1]==='color-mix(in srgb, red, blue)'||supports(...args);});
   await native.addScriptTag({content:input.script});
   assert.equal(await native.evaluate(()=>!window.__dshAnchorCompatibility&&window.previousAnchorSetter===CSSStyleDeclaration.prototype.setProperty),true);
+  const themePage=await browser.newPage();
+  themePage.setDefaultTimeout(5000);
+  const themeBundle=await fs.readFile(path.join(root,'packages/client/ui-theme/lib/client.js'),'utf8');
+  const platform=themeBundle.match(/var design_platform_css_default=\x60([^\x60]+)\x60/);
+  assert.ok(platform,'Review frozen theme extraction after an upstream update');
+  await themePage.setContent('<button>Hover</button><input><div class="swatch"></div><main></main>');
+  await themePage.addStyleTag({content:platform[1]});
+  await themePage.addStyleTag({content:'.swatch{background:color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 50%, transparent)}'});
+  await themePage.addScriptTag({content:input.script});
+  const themeFacts=()=>themePage.evaluate(()=>window[Symbol.for('deepseek-win7.host.color-mix')].current.facts);
+  const paint=async value=>themePage.waitForFunction(value=>
+    getComputedStyle(document.querySelector('.swatch')).backgroundColor===value,value);
+  // Chromium 108 serializes the alpha at 8-bit precision.
+  const lightHover=await themePage.evaluate(()=>{
+    const node=document.createElement('span');
+    node.style.backgroundColor='rgba(38,49,72,0.02941176)';
+    document.body.append(node);
+    const color=getComputedStyle(node).backgroundColor;
+    node.remove();
+    return color;
+  });
+  await paint(lightHover);
+  const before=await themeFacts();
+  assert.ok(before.preparedHits>0 && before.cascaded>0);
+  assert.deepEqual(before.interactionEvents,[]);
+  await themePage.locator('button').hover();
+  await themePage.locator('input').pressSequentially('hello');
+  await themePage.evaluate(async()=>{
+    const chunk=document.createElement('p');
+    chunk.textContent='markdown';
+    document.querySelector('main').append(chunk);
+    chunk.className='complete';
+    for(let i=0;i<4;i++)await new Promise(requestAnimationFrame);
+  });
+  const after=await themeFacts();
+  assert.equal(after.scopeQueries,before.scopeQueries,'Neutral interactions should not scan palette scopes');
+  await themePage.evaluate(()=>document.body.dataset.dsDarkTheme='');
+  await paint('rgba(255, 255, 255, 0.04)');
+  const swatch=themePage.locator('.swatch');
+  await swatch.evaluate(node=>node.style.setProperty('--dsw-alias-interactive-bg-hover','#0000ff'));
+  await paint('rgba(0, 0, 255, 0.5)');
+  await swatch.evaluate(node=>node.style.removeProperty('--dsw-alias-interactive-bg-hover'));
+  await paint('rgba(255, 255, 255, 0.04)');
+  assert.equal((await themeFacts()).cascaded,before.cascaded);
+  const override=await themePage.addStyleTag({content:'.swatch{--dsw-alias-interactive-bg-hover:#ff0000}'});
+  await paint('rgba(255, 0, 0, 0.5)');
+  await override.evaluate(node=>{node.textContent='.swatch{--dsw-alias-interactive-bg-hover:#00ff00}';});
+  await paint('rgba(0, 255, 0, 0.5)');
+  await override.evaluate(node=>node.remove());
+  await paint('rgba(255, 255, 255, 0.04)');
+  await themePage.evaluate(()=>delete document.body.dataset.dsDarkTheme);
+  await paint(lightHover);
+  const hoverSheet=await themePage.addStyleTag({content:'button:hover + input + .swatch{--dsw-alias-interactive-bg-hover:#ff0000}'});
+  await themePage.locator('button').hover();
+  await paint('rgba(255, 0, 0, 0.5)');
+  assert.ok((await themeFacts()).interactionEvents.includes('pointerover'));
+  await themePage.mouse.move(700,500);
+  await paint(lightHover);
+  await hoverSheet.evaluate(node=>node.remove());
+  await themePage.waitForFunction(()=>window[Symbol.for('deepseek-win7.host.color-mix')].current.facts.interactionEvents.length===0);
+  const fallbackTheme=await themePage.addStyleTag({content:'.swatch:focus{--ring:transparent}.swatch{background:color-mix(in srgb, var(--ring,var(--dsw-alias-state-business-primary)) 18%, transparent)}'});
+  await swatch.evaluate(node=>node.tabIndex=0);
+  await themePage.waitForFunction(light=>{
+    const paint=getComputedStyle(document.querySelector('.swatch')).backgroundColor;
+    return paint!==light && paint!=='rgba(0, 0, 0, 0)';
+  },lightHover);
+  const unfocused=await swatch.evaluate(node=>getComputedStyle(node).backgroundColor);
+  const scopes=(await themeFacts()).scopeQueries;
+  await swatch.focus();
+  await paint('rgba(0, 0, 0, 0)');
+  await themePage.locator('input').focus();
+  await paint(unfocused);
+  assert.equal((await themeFacts()).scopeQueries,scopes);
+  await swatch.evaluate(node=>node.style.setProperty('--ring','#00ff00'));
+  await paint('rgba(0, 255, 0, 0.18)');
+  await swatch.evaluate(node=>node.style.removeProperty('--ring'));
+  await paint(unfocused);
+  const stable=await themeFacts();
+  const menuColorsSeen=await themePage.evaluate(async()=>{
+    const frames=async()=>{for(let i=0;i<3;i++)await new Promise(requestAnimationFrame);};
+    const paints=new Set();
+    for(let i=0;i<20;i++){
+      const menu=document.createElement('button');
+      menu.className='swatch';
+      menu.dataset.menuMaterial='translucent';
+      document.body.append(menu);
+      menu.focus();
+      await frames();
+      paints.add(getComputedStyle(menu).backgroundColor);
+      menu.remove();
+      await frames();
+    }
+    return [...paints];
+  });
+  assert.deepEqual(menuColorsSeen,['rgba(0, 0, 0, 0)']);
+  const settled=await themeFacts();
+  for(const key of ['styleScans','scopeQueries','computedReads','tokenReads']){
+    assert.equal(settled[key],stable[key],'Opening a covered portal must not increase '+key);
+  }
+  await fallbackTheme.evaluate(node=>node.remove());
+  await paint(lightHover);
+  const initialStyleCount=await themePage.locator('style').count();
+  for(const color of ['#00ff00','#ff0000']){
+    await themePage.evaluate(color=>{
+      const tag=document.createElement('style');
+      tag.dataset.pluginCss='dynamic/repeated.css';
+      tag.textContent='.swatch{--dsw-alias-interactive-bg-hover:'+color+'}';
+      document.head.append(tag);
+    },color);
+    await paint(color==='#00ff00'?'rgba(0, 255, 0, 0.5)':'rgba(255, 0, 0, 0.5)');
+    await themePage.locator('[data-plugin-css="dynamic/repeated.css"]').evaluate(node=>node.remove());
+    await paint(lightHover);
+    assert.equal(await themePage.locator('style').count(),initialStyleCount);
+    assert.equal((await themeFacts()).cascaded,before.cascaded);
+  }
+  result.rows.push({name:'frozen-theme-prepared-colors',before,after,final:await themeFacts()});
+  await themePage.close();
   const colors=await browser.newPage();
   await colors.setContent(`<style id="palette-sheet">
     :root{--paint:#ff0000;--edge:#000000}
@@ -490,10 +616,11 @@ try{
   assert.equal(await refreshes(),initialRefreshes,'Ordinary text edits must not scan the document');
   assert.equal(await colors.evaluate(async()=>{
     const {facts}=window[Symbol.for('deepseek-win7.host.color-mix')].current;
-    const {unchangedScopes,visited}=facts;
+    const {unchangedScopes,scopeQueries,computedReads}=facts;
     document.querySelector('#neutral').append(document.createElement('span'));
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
-    return facts.unchangedScopes>unchangedScopes && facts.visited===visited;
+    return facts.unchangedScopes>unchangedScopes && facts.visited===0 &&
+      facts.scopeQueries>scopeQueries && facts.computedReads===computedReads;
   }),true,'Adding neutral markup must skip computed palette reads');
   await colors.locator('#empty').evaluate(node=>{node.firstChild.data='';});
   await colors.waitForFunction(()=>getComputedStyle(document.querySelector('#empty')).backgroundColor==='rgb(0, 128, 128)');
@@ -538,23 +665,22 @@ try{
   await history.evaluate(()=>{const scroll=document.querySelector('[data-conversation-scroll]');scroll.scrollTop=scroll.scrollHeight;});
   const initialHistory=await readHistory();
   await history.addScriptTag({content:input.script});
-  await history.waitForFunction(()=>getComputedStyle(document.querySelector('[data-chat-flow-key="row-0"]')).contentVisibility==='auto');
-  assert.deepEqual(await readHistory(),initialHistory,'Measured offscreen rows retain the history height and scroll position');
-  assert.deepEqual(await history.evaluate(()=>[1,2,59].map(i=>getComputedStyle(document.querySelector(`[data-chat-flow-key="row-${i}"]`)).contentVisibility)),
-    ['visible','visible','visible'],'Rich content and recent rows must keep their upstream rendering');
+  await history.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.deepEqual(await readHistory(),initialHistory,'Compatibility injection preserves the history height and scroll position');
+  assert.equal(await history.locator('[data-chat-flow-key]').evaluateAll(rows=>
+    rows.every(row=>getComputedStyle(row).contentVisibility==='visible')),true,
+    'Legacy scrolling must not trigger repeated offscreen row layout');
   await history.locator('[data-chat-flow-key="row-20"]').evaluate(row=>row.scrollIntoView({block:'center'}));
   assert.equal(await history.locator('[data-chat-flow-key="row-20"] span').evaluate(span=>{
     const box=span.getBoundingClientRect();
     return box.height>0 && box.top>0 && box.bottom<400;
   }),true,'Jumping to historical content must reveal the original text');
-  const originalSize=await history.locator('[data-chat-flow-key="row-0"]')
-    .evaluate(row=>row.style.getPropertyValue('--dsh-host-history-block-size'));
+  const earlierRow=history.locator('[data-chat-flow-key="row-0"]');
+  const originalSize=await earlierRow.evaluate(row=>row.getBoundingClientRect().height);
   await history.locator('[data-conversation-scroll]').evaluate(scroll=>{scroll.style.width='360px';});
-  await history.waitForFunction(previous=>{
-    const current=document.querySelector('[data-chat-flow-key="row-0"]').style.getPropertyValue('--dsh-host-history-block-size');
-    return parseFloat(current)>parseFloat(previous);
-  },originalSize);
-  result.rows.push({name:'measured-history-scroll-jump-and-resize'});
+  assert.ok(await earlierRow.evaluate(row=>row.getBoundingClientRect().height)>originalSize,
+    'Offscreen history must rewrap when the scrollport narrows');
+  result.rows.push({name:'history-scroll-jump-and-resize'});
   await history.close();
   const conversation=await browser.newPage();
   await conversation.setContent(`<style id="conversation-rules">
@@ -593,6 +719,22 @@ try{
     document.querySelector('[data-conversation-scroll]').append(chat);
   });
   assert.deepEqual(await readConversation(),['none','none','0px']);
+  const scroll=conversation.locator('[data-conversation-scroll]');
+  const otherRule='[data-conversation-scroll]:has(.other){overscroll-behavior-y:none;color:rgb(1,2,3)}';
+  const extra=await conversation.addStyleTag({content:otherRule});
+  const scrollStyle=()=>scroll.evaluate(node=>{
+    const style=getComputedStyle(node);
+    return [style.color,style.overscrollBehaviorY,style.overflowAnchor];
+  });
+  assert.deepEqual(await scrollStyle(),['rgb(0, 0, 0)','none','none']);
+  await scroll.locator('main').evaluate(node=>{node.className='other';});
+  assert.deepEqual(await scrollStyle(),['rgb(1, 2, 3)','none','auto']);
+  await extra.evaluate(node=>{node.textContent=node.textContent.replace('.other','.newer');});
+  assert.deepEqual(await scrollStyle(),['rgb(0, 0, 0)','auto','auto']);
+  await scroll.locator('main').evaluate(node=>{node.className='newer';});
+  assert.deepEqual(await scrollStyle(),['rgb(1, 2, 3)','none','auto']);
+  await extra.evaluate(node=>node.remove());
+  assert.deepEqual(await scrollStyle(),['rgb(0, 0, 0)','auto','auto']);
   result.rows.push({name:'localized-conversation-predicates'});
   await conversation.close();
   const menuColors=await browser.newPage();

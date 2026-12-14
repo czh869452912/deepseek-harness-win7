@@ -87,10 +87,17 @@ def _validate_phase(phase, legacy):
     listeners = phase['cssListenerOwnership']
     if not (listeners['active'] is legacy and listeners['before'] == listeners['restored']):
         raise ValueError("CSS color-mix receipt differs: listeners['active'] is legacy and listeners['before'] == listeners['restored']")
+    # Historical receipts had four unconditional interaction listeners.
+    focus = ['focusin', 'focusout']
+    events = ['pointerover', 'pointerout'] + focus
+    if 'version' in listeners:
+        if not legacy or listeners['version'] != 2 or listeners['interactionEvents'] not in ([], focus, events):
+            raise ValueError('CSS color-mix listener policy differs')
+        events = listeners['interactionEvents']
     expected = copy.deepcopy(listeners['before'])
     if legacy:
         for target, names in [('window', ['resize', 'beforeprint', 'afterprint', 'pagehide', 'pageshow']),
-                              ('document', ['pointerover', 'pointerout', 'focusin', 'focusout'])]:
+                              ('document', events)]:
             for name in names:
                 if not (expected[target][name] >= 1):
                     raise ValueError('CSS color-mix receipt differs: expected[target][name] >= 1')

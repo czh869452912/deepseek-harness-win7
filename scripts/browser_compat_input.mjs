@@ -14,6 +14,16 @@ export async function browserCompatibilityInput(directory){
   const workerPath=join(directory,'worker.js'),workerBytes=await readFile(workerPath);
   files.push({path:workerPath,sha256:hash(workerBytes)});
   const workers=workerBytes.toString('utf8').replaceAll('\r\n','\n').replace('__DSH_REALM_CODE__',JSON.stringify(script));
+  const colorInputs={};
+  for(const name of ['color-math.js','palette.json']){
+    const path=join(directory,name),bytes=await readFile(path);
+    files.push({path,sha256:hash(bytes)});
+    colorInputs[name]=bytes.toString('utf8').replaceAll('\r\n','\n');
+  }
+  const palette=JSON.parse(colorInputs['palette.json']);
+  if(palette.version!==1||palette.math!==hash(colorInputs['color-math.js']))throw Error('Stale browser palette');
+  script=script.replace('/*__DSH_COLOR_MATH__*/',()=>colorInputs['color-math.js'])
+    .replace('/*__DSH_COLOR_PALETTE__*/',()=>JSON.stringify(palette.rows).replaceAll('<','\\u003c'));
   script='(function(){\nconst legacy = typeof Iterator === "undefined" || '+
     'typeof Promise.withResolvers !== "function" || typeof AbortSignal.any !== "function" || '+
     'typeof Promise.try !== "function" || typeof Math.sumPrecise !== "function" || '+

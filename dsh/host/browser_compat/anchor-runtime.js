@@ -95,7 +95,7 @@
   const ids = new WeakMap(), sheetVersions = new WeakMap();
   let nextId = 0, nextSheetVersion = 0;
   const identity = node => {if (!ids.has(node)) ids.set(node, ++nextId); return ids.get(node);};
-  const state = {checks: 0, idleChecksSkipped: 0, refreshes: 0, active: false, error: null, targets: 0, observers: 0,
+  const state = {documentQueries: 0, queryMatches: 0, vendorExits: 0, checks: 0, idleChecksSkipped: 0, refreshes: 0, active: false, error: null, targets: 0, observers: 0,
     get localTarget() {return localMenus.size > 0;},
     get parseHits() {return dshAnchorVendor.parseStats.hits;},
     get parseMisses() {return dshAnchorVendor.parseStats.misses;}};
@@ -152,10 +152,16 @@
       title: node.title, nonce: node.nonce, version});
     return version;
   }
+  function queryDocument(selector) {
+    const matches = document.querySelectorAll(selector);
+    state.documentQueries++;
+    state.queryMatches += matches.length;
+    return matches;
+  }
   function signature() {
     state.checks++;
-    const styles = Array.from(document.querySelectorAll('style:not([data-generated-by-polyfill]):not([data-dsh-color-mix-fallback]),link[rel~="stylesheet"]'));
-    const anchors = Array.from(document.querySelectorAll(managedStyles)).filter(node =>
+    const styles = Array.from(queryDocument('style:not([data-generated-by-polyfill]):not([data-dsh-color-mix-fallback]),link[rel~="stylesheet"]'));
+    const anchors = Array.from(queryDocument(managedStyles)).filter(node =>
       managed.test(node.getAttribute('style')));
     return styles.map(sheetVersion).join(',') + '\n' +
       JSON.stringify(anchors.map(node => [identity(node), node.className, node.getAttribute('role'),
@@ -238,17 +244,17 @@
     }
   }
 
-  function positionLocalMenus(menus) {
+  function positionLocalMenus(menus, probe = false) {
     const root = document.documentElement;
     if (root.dataset.platform === 'darwin') return false;
     const viewport = {width: root.clientWidth, height: root.clientHeight};
     const anchors = new Map();
-    for (const anchor of document.querySelectorAll('[style*="--dsh-compat-anchor-name"]')) {
+    for (const anchor of queryDocument('[style*="--dsh-compat-anchor-name"]')) {
       const name = get.call(anchor.style, names['anchor-name']).trim();
       if (name) anchors.set(name, anchors.has(name) ? null : anchor);
     }
     const modelAnchors = new Map();
-    for (const anchor of document.querySelectorAll(modelTriggers)) {
+    for (const anchor of queryDocument(modelTriggers)) {
       const id = anchor.getAttribute('aria-controls');
       modelAnchors.set(id, modelAnchors.has(id) ? null : anchor);
     }
@@ -303,6 +309,7 @@
       }
       placements.set(menu, {anchor, offsets, minimum, type, width: measuredWidth});
     }
+    if (probe) return true;
     // Read every rectangle before writing coordinates so siblings share layout.
     const bindingsChanged = placements.size !== localMenus.size ||
       [...placements].some(([menu, placement]) => localMenus.get(menu) !== placement.anchor);
@@ -329,13 +336,25 @@
     frame = 0; pending = false;
     // A submenu anchor's name also begins with --dsh-submenu-parent. Count
     // declarations of the positioning property, not values containing its name.
-    const positioned = Array.from(document.querySelectorAll(targets)).filter(element =>
+    const positioned = Array.from(queryDocument(targets)).filter(element =>
       get.call(element.style, names['position-anchor']) || get.call(element.style, '--dsh-submenu-parent') ||
       (get.call(element.style, '--dsh-model-anchor') && element.matches('[role="menu"],[role="group"]')));
     const menus = positioned.map(menu => [menu, menuType(menu)]);
     const candidates = menus.length > 0 && menus.every(([, type]) => type);
-    const backing = (!positioned.length || candidates) && Array.from(document.querySelectorAll(menuBackings))
+    const backing = (!positioned.length || candidates) && Array.from(queryDocument(menuBackings))
       .find(node => getComputedStyle(node).display !== 'none');
+    // A mixed set may become local again while a known portal stays open.
+    // Check eligibility before resetting the shared vendor state, then measure
+    // again without its generated styles. Never let both engines own a menu.
+    if (last && !backing && candidates && positionLocalMenus(menus, true)) {
+      cancelAnimationFrame(alignmentFrame); alignmentFrame = 0;
+      dshAnchorVendor.reset();
+      last = '';
+      state.vendorExits++;
+      state.active = false;
+      state.targets = dshAnchorVendor.targets.size;
+      state.observers = dshAnchorVendor.observers();
+    }
     if (!last && !backing && candidates && positionLocalMenus(menus)) {
       last = '';
       return;

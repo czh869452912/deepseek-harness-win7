@@ -459,12 +459,14 @@ async function phase(name){
       }
       return values;
     }
+    const interactionEvents=await cdp.evaluate("window[Symbol.for('deepseek-win7.host.color-mix')]?.current?.facts?.interactionEvents??null");
     const before=await listenerCounts();
     const active=await cdp.evaluate(`(async()=>{const key=Symbol.for('deepseek-win7.host.color-mix');window.__dshResearchManager=window[key];const active=window[key]!==undefined;window[key]?.dispose();for(let i=0;i<5;i++)await new Promise(done=>requestAnimationFrame(done));return active;})()`);
     const removed=await listenerCounts();
     await cdp.evaluate(`(async()=>{window.__dshResearchManager?.install();delete window.__dshResearchManager;for(let i=0;i<5;i++)await new Promise(done=>requestAnimationFrame(done));})()`);
     const restored=await listenerCounts();
     state.cssListenerOwnership={active,before,removed,restored};
+    if(interactionEvents!==null)Object.assign(state.cssListenerOwnership,{version:2,interactionEvents});
     await cdp.evaluate(`(async()=>{const style=document.createElement('style');style.id='dsh-controlled-media-style';style.textContent='.dsh-controlled-media{--dsh-media-color:rgb(80,120,160);background-color:color-mix(in srgb,var(--dsh-media-color) 25%,transparent)}@media print{.dsh-controlled-media{--dsh-media-color:rgb(40,60,80)}}';const node=document.createElement('div');node.id='dsh-controlled-media-node';node.className='dsh-controlled-media';document.head.append(style);document.body.append(node);for(let i=0;i<5;i++)await new Promise(done=>requestAnimationFrame(done));})()`);
     const media=[];
     for(const value of ['screen','print','screen']){

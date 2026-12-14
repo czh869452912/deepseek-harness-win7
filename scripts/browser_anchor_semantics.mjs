@@ -872,6 +872,38 @@ try{
     ['1px','5px','0px','7px','4px'],['1px','0px','0px','7px','4px'],normal,empty],
     localized:1,cloneClean:true,markers:[true,false,true,true,false]});
   result.rows.push({name:'localized-chat-slot-states'});
+  const authored=':is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])';
+  const actions=await conversation.addStyleTag({content:`
+    ${authored}:has(~ ${authored}) button {opacity:0}
+    ${authored}:has(~ ${authored}):is(:hover,:focus-within) button {opacity:1}
+    [data-chat-flow-kind] button {opacity:.5}
+  `});
+  await conversation.evaluate(()=>{
+    const list=document.createElement('section');
+    list.id='messages';
+    list.innerHTML='<div data-chat-flow-kind="user"><button>First</button></div><div></div>'+
+      '<div data-chat-flow-kind="steering"><button>Last</button></div>';
+    document.body.append(list);
+  });
+  const buttons=conversation.locator('#messages button');
+  const opacity=()=>buttons.evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).opacity));
+  await conversation.mouse.move(1200,700);
+  assert.deepEqual(await opacity(),['0','0.5']);
+  await buttons.first().hover();
+  assert.deepEqual(await opacity(),['1','0.5']);
+  await buttons.first().focus();
+  await conversation.mouse.move(1200,700);
+  assert.deepEqual(await opacity(),['1','0.5']);
+  await buttons.first().evaluate(el=>el.blur());
+  await conversation.locator('#messages').evaluate(el=>el.prepend(el.lastChild));
+  assert.deepEqual(await opacity(),['0','0.5']);
+  await buttons.first().evaluate(el=>el.parentElement.dataset.chatFlowKind='assistant');
+  assert.deepEqual(await opacity(),['0.5','0.5']);
+  await buttons.first().evaluate(el=>el.parentElement.dataset.chatFlowKind='user');
+  assert.equal(await conversation.locator('[data-dsh-host-earlier-message]').count(),1);
+  await actions.evaluate(el=>el.remove());
+  assert.equal(await conversation.locator('[data-dsh-host-earlier-message]').count(),0);
+  result.rows.push({name:'localized-earlier-message-actions'});
   await conversation.close();
   const menuColors=await browser.newPage();
   await menuColors.setContent(`<style>

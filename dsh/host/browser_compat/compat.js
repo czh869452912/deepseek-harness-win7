@@ -1091,6 +1091,37 @@ manager.install();
   const rowSelector = slotStates.map(([, attribute]) => '[' + attribute + ']').join(',');
   const markedRows = new Set();
   const slotRules = new Set();
+  // A later user or steering sibling hides the earlier message's actions.
+  // Markdown edits below a row cannot change this sibling relationship.
+  const authored = ':is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])';
+  const earlier = 'data-dsh-host-earlier-message';
+  const authoredRules = new Set();
+  const earlierRows = new Set();
+  function setEarlier(row, value) {
+    row.toggleAttribute(earlier, value);
+    if (value) earlierRows.add(row);
+    else earlierRows.delete(row);
+  }
+  function updateSiblings(parent) {
+    let later = false;
+    for (let row = parent.lastElementChild; row; row = row.previousElementSibling) {
+      if (row.matches(authored)) {
+        setEarlier(row, later);
+        later = true;
+      } else if (row.hasAttribute(earlier)) setEarlier(row, false);
+    }
+  }
+  function collectSiblings(record, nodes, parents) {
+    if (record.attributeName === 'data-chat-flow-kind') {
+      parents.add(record.target.parentElement);
+    } else if (nodes.length) {
+      for (const node of nodes) {
+        if (node.matches(authored) || node.hasAttribute(earlier)) parents.add(record.target);
+        if (!node.childElementCount) continue;
+        for (const row of node.querySelectorAll(authored + ',[' + earlier + ']')) parents.add(row.parentElement);
+      }
+    }
+  }
   function updateRow(row) {
     const slots = row.isConnected && row.ownerDocument === document
       ? Array.from(row.children).filter(child => child.matches(slot)) : [];
@@ -1137,6 +1168,10 @@ manager.install();
   }
   function release(rule, row) {
     if (rule.selectorText === row.selector) rule.selectorText = row.original;
+    if (authoredRules.delete(rule) && !authoredRules.size) {
+      for (const element of earlierRows) element.removeAttribute(earlier);
+      earlierRows.clear();
+    }
     if (slotRules.delete(rule) && !slotRules.size) {
       for (const element of markedRows) {
         for (const [, attribute] of slotStates) element.removeAttribute(attribute);
@@ -1157,14 +1192,17 @@ manager.install();
         if (rule instanceof CSSGroupingRule) {visit(rule.cssRules); continue;}
         const original = rule.selectorText;
         if (!original?.includes(':has(')) continue;
-        let selector = original;
+        // :has(~ :is(...)) and the replacement each have specificity 0,1,0.
+        const siblingSelector = original.split(authored + ':has(~ ' + authored + ')')
+          .join(authored + '[' + earlier + ']');
+        let selector = siblingSelector;
         const owned = [];
         for (const [pattern, attribute] of slotStates) {
           // Both :empty and the steering attribute contribute one class
           // specificity unit in addition to the slot attribute.
           selector = selector.split(pattern).join('[' + attribute + '][' + attribute + ']');
         }
-        const usesSlots = selector !== original;
+        const usesSlots = selector !== siblingSelector;
         for (const predicate of predicates) {
           if (predicate.property && rule.style.getPropertyValue(predicate.property).trim() !== 'none') continue;
           selector = selector.replace(predicate.pattern, (_, target, source) => {
@@ -1178,6 +1216,13 @@ manager.install();
         if (selector !== original) {
           rule.selectorText = selector;
           localized.set(rule, {original, selector, sheet, owned});
+          if (siblingSelector !== original) {
+            if (!authoredRules.size) {
+              const parents = new Set(Array.from(document.querySelectorAll(authored), el => el.parentElement));
+              for (const parent of parents) if (parent) updateSiblings(parent);
+            }
+            authoredRules.add(rule);
+          }
           if (usesSlots) {
             if (!slotRules.size) {
               for (const child of document.querySelectorAll(slot)) updateRow(child.parentElement);
@@ -1206,10 +1251,12 @@ manager.install();
   const changes = new MutationObserver(records => {
     const dirty = new Set();
     const rows = new Set();
+    const parents = new Set();
     for (const record of records) {
       const {target, addedNodes, removedNodes, attributeName, oldValue} = record;
       const nodes = [...addedNodes, ...removedNodes].filter(node => node.nodeType === 1);
       if (slotRules.size) collectRows(record, nodes, rows);
+      if (authoredRules.size) collectSiblings(record, nodes, parents);
       for (const binding of bindings) {
         if (attributeName === 'class') {
           // Only a class named by this predicate can change its membership.
@@ -1230,11 +1277,17 @@ manager.install();
     }
     for (const binding of dirty) if (bindings.has(binding)) sync(binding);
     if (slotRules.size) for (const row of rows) if (row) updateRow(row);
+    if (authoredRules.size && parents.size) {
+      for (const row of earlierRows) {
+        if (!row.isConnected || row.ownerDocument !== document || !row.matches(authored)) setEarlier(row, false);
+      }
+      for (const parent of parents) if (parent?.isConnected && parent.ownerDocument === document) updateSiblings(parent);
+    }
   });
   function start() {
     for (const node of document.querySelectorAll('style,link[rel~="stylesheet"]')) localizeNode(node);
     changes.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
-      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll', 'data-slot', batch]});
+      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll', 'data-slot', batch, 'data-chat-flow-kind']});
     document.addEventListener('load', localizeLoaded, true);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});

@@ -51,6 +51,13 @@ try {
  const image=page.getByRole('img',{name:'Market image'});await image.waitFor({state:'visible'});
  await image.evaluate(element=>{if(!element.complete||element.naturalWidth!==1)throw new Error('Adjacent image did not decode')});
  result.steps.push('original-detail-and-image-rendered');await page.screenshot({path:path.join(out,'browser-market-detail.png')});
+ // Reloading during Windows app discovery can abort a healthy request.
+ // Join the outstanding request without filtering failures or HTTP errors.
+ for (const [request, info] of pending) {
+   if (info.path === '/open-in-app/apps') {
+     await page.waitForEvent('requestfinished', {predicate: item => item === request, timeout:30000});
+   }
+ }
  await page.reload({waitUntil:'domcontentloaded'});
  await page.getByRole('button',{name:/^(插件|Plugins)$/}).click();
  await page.getByText(/^(发现|Discover)$/,{exact:true}).click();

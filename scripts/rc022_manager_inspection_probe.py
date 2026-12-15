@@ -15,7 +15,10 @@ if args[:3]==['config','get','registry']:
     sys.exit(data.get('configExit',0))
 spec=args[1]
 registry=next((arg.split('=',1)[1] for arg in args if arg.startswith('--registry=')),None)
-with Path('queries.jsonl').open('a',encoding='utf-8') as stream:stream.write(json.dumps(dict(spec=spec,registry=registry,fields=args[2:args.index('--json')]))+'\\n')
+# Parallel registry lookups cannot safely append to one text file on Windows.
+from tempfile import NamedTemporaryFile
+with NamedTemporaryFile(mode='w',dir='.',prefix='query-',suffix='.json',encoding='utf-8',delete=False) as stream:
+    json.dump(dict(spec=spec,registry=registry,fields=args[2:args.index('--json')]),stream)
 response=data.get('responses',{}).get(spec,data.get('response',{}))
 if registry is None and 'primaryFailure' in data:response=data['primaryFailure']
 time.sleep(response.get('delay',0))
@@ -129,7 +132,7 @@ async def observe(workspace=None):
                 try:result=await getattr(manager,case['method'])(*(() if case['method']=='registries' else (argument,case.get('options'),control.signal)))
                 finally:
                     if timer:timer.cancel()
-                queries=[json.loads(line) for line in (directory/'queries.jsonl').read_text(encoding='utf-8').splitlines()] if (directory/'queries.jsonl').exists() else []
+                queries=[json.loads(path.read_text(encoding='utf-8')) for path in directory.glob('query-*.json')]
                 queries.sort(key=lambda row:(row['spec'],row['registry'] or ''))
                 output.append(dict(name=case['name'],result=normalize(result),queries=queries,remote=all(any(row['method']==name for row in remote_methods(manager)) for name in ('registries','inspect','listVersions'))))
             finally:await ctx.fiber.dispose()

@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs'
-import {mkdir,writeFile,readFile} from 'node:fs/promises'
+import {mkdir,writeFile,readFile,readdir} from 'node:fs/promises'
 import {join} from 'node:path'
 import {load} from './rc022_subagent_fixture.mts'
 const {boot,readProfilePatches}=await load('packages/boot/app-boot/src/index.ts'),{default:Manager}=await load('packages/boot/plugin-manager/src/index.ts'),{remoteMethods}=await load('packages/typert/protocol/src/index.ts')
@@ -51,8 +51,10 @@ for(const item of data.cases){
   if(item.cancel==='later')timer=setTimeout(()=>controller.abort(),500)
   let result:any
   try{result=await manager[item.method](...item.method==='registries'?[]:[argument,item.options,controller.signal])}finally{if(timer)clearTimeout(timer)}
-  let queries:any[]=[]
-  try{queries=(await readFile(join(dir,'queries.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line))}catch{}
+  const queries:any[]=[]
+  for(const file of await readdir(dir)){
+    if(/^query-.*\.json$/.test(file)) queries.push(JSON.parse(await readFile(join(dir,file),'utf8')))
+  }
   queries.sort((a,b)=>a.spec.localeCompare(b.spec)||(a.registry??'').localeCompare(b.registry??''))
   output.push({name:item.name,result:normalize(result),queries,remote:['registries','inspect','listVersions'].every(name=>remoteMethods(manager).some((row:any)=>row.method===name))})
  }finally{await ctx.fiber.dispose()}

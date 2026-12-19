@@ -11,8 +11,6 @@ from dsh.cordis.schema import Schema
 from dsh.cordis.errors import ThrownValueError
 from dsh.cordis.utils import Tracker
 from dsh.cordis.json_text import stringify_json
-from dsh.core.abort import abort_reason_error
-from dsh.core.cancellation import aborted
 from dsh.llm.error import HarnessError, stringify_value
 from dsh.core.json_schema import (
     JsonSchemaError, assert_supported_json_schema, assert_object_json_schema,
@@ -366,6 +364,11 @@ class Tool:
         if self.canonical:
             violations = self.validate_arguments(args)
             if not violations and self._validate_input is not None:
+                # Only an awaited validator introduces a cancellation point here.
+                # Keep ordinary tool registration and synchronous validation lean.
+                from dsh.core.abort import abort_reason_error
+                from dsh.core.cancellation import aborted
+
                 violations = await self._validate_input(self.parameters, args)
                 signal = getattr(run_context, "signal", None)
                 if aborted(signal):

@@ -163,6 +163,36 @@ async def test_external_validator_requires_json_objects_and_explicit_results():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('native_signal', [True, False])
+async def test_external_validation_preserves_cancellation_before_dispatch(native_signal):
+    ctx = Context()
+    registry = ToolsService(ctx, contract_version=4)
+    controller = AbortController()
+    signal = controller.signal if native_signal else asyncio.Event()
+    reason = RuntimeError('cancel validation')
+
+    async def validate(schema, args):
+        await asyncio.sleep(0)
+        if native_signal:
+            controller.abort(reason)
+        else:
+            signal.set()
+        return []
+
+    try:
+        registry.register(dict(name='external', parameters=object_schema({}), validateInput=validate,
+                               output=dict(schema={}, render=lambda *_: []), execute=lambda *_: pytest.fail('executed')))
+        with pytest.raises(RuntimeError) as caught:
+            await registry.get('external').execute({}, SimpleNamespace(signal=signal))
+        if native_signal:
+            assert caught.value is reason
+        else:
+            assert str(caught.value) == 'operation aborted'
+    finally:
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
 async def test_shared_bridge_accepts_extended_input_without_widening_other_schemas():
     schema = object_schema(dict(values=dict(type='array', minItems=1, items=dict(anyOf=[
         dict(type='string', minLength=2), dict(type='integer')]))))

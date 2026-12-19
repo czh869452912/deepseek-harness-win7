@@ -8,12 +8,37 @@ import math
 import re
 import weakref
 from typing import Any, Callable, Dict, List, Optional, Union
+from dsh.core.json_schema import JsonSchemaError, assert_supported_json_schema
 from dsh.mcp.content import error_string, extract_text, prepare_image_projection
 
-try:
-    from dsh.core.tools import _assert_supported_schema
-except ImportError:  # pragma: no cover - defensive import for isolated use
-    _assert_supported_schema = None
+
+def _input_validator(opts):
+    """Keep an external declaration intact and validate it only on invocation."""
+    factory = opts.get('schemaValidator')
+    shared = factory() if factory is not None else None
+    redact = opts.get('redact')
+
+    async def validate(schema, arguments):
+        operation = dict(kind='input', schema=schema, value=arguments)
+        if shared is not None:
+            result = await shared.observe(operation)
+        else:
+            # Direct bridge callers have no SDK connection to own a process.
+            from dsh.mcp.output_validator_current import CurrentOutputValidator
+            worker = CurrentOutputValidator()
+            try:
+                result = await worker.observe(operation)
+            finally:
+                await worker.close()
+        if not result['compiled']:
+            message = 'invalid MCP inputSchema: ' + result['message']
+            raise ValueError(redact(message) if redact is not None else message)
+        if result['valid']:
+            return []
+        message = result['errorMessage']
+        return [redact(message) if redact is not None else message]
+
+    return validate
 
 
 def public_tool_name(server_name: str, raw_name: str) -> str:
@@ -103,6 +128,7 @@ async def sync_tools(
             break
 
     new_definitions: Dict[str, Dict[str, Any]] = {}
+    validate_input = None
     for tool in raw_tools:
         raw_name = tool.get("name") if isinstance(tool, dict) else getattr(tool, "name", "")
         desc = tool.get("description", "") if isinstance(tool, dict) else getattr(tool, "description", "")
@@ -173,10 +199,10 @@ async def sync_tools(
             return [{"type": "text", "text": extract_text(value.get("content", []), wire_name)}]
 
         supported_output = output_schema_candidate
-        if supported_output is not None and _assert_supported_schema is not None:
+        if supported_output is not None:
             try:
-                _assert_supported_schema(supported_output, "outputSchema")
-            except Exception:
+                assert_supported_json_schema(supported_output, "outputSchema")
+            except JsonSchemaError:
                 supported_output = None
         output_schema = {
             "type": "object",
@@ -194,6 +220,14 @@ async def sync_tools(
             "execute": execute,
             "finalizeContent": finalize,
         }
+        try:
+            assert_supported_json_schema(params, "parameters")
+        except JsonSchemaError:
+            # The pinned MCP bridge publishes the provider's entire inputSchema.
+            # Only schemas outside the host subset need the SDK validator.
+            if validate_input is None:
+                validate_input = _input_validator(opts)
+            new_definitions[pub_name]["validateInput"] = validate_input
 
     if not opts.get('eligible', lambda: True)():
         return previous

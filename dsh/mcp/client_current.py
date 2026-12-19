@@ -193,15 +193,19 @@ class CurrentSdkClient:
                         definition = tool
         return definition
 
+    def schema_validator(self):
+        """One lazily started validation worker, owned by this connection."""
+        if self._output_validator is None:
+            from dsh.mcp.output_validator_current import CurrentOutputValidator
+            self._output_validator = CurrentOutputValidator()
+        return self._output_validator
+
     async def _compile_tool_output(self, name, options):
         definition = self._definition(name,options)
         from dsh.cordis.utils import _js_truthy as js_truthy
         schema = definition.get('outputSchema') if definition is not None else None
         if js_truthy(schema):
-            if self._output_validator is None:
-                from dsh.mcp.output_validator_current import CurrentOutputValidator
-                self._output_validator = CurrentOutputValidator()
-            compiled = await self._output_validator.observe(dict(schema=schema,compileOnly=True))
+            compiled = await self.schema_validator().observe(dict(schema=schema,compileOnly=True))
             if not compiled['compiled']:
                 message = compiled['message'].encode('utf-16-le','surrogatepass')[:400].decode('utf-16-le','surrogatepass')
                 raise CurrentProtocolError(-32602, "Tool '"+name+"' has an invalid outputSchema: "+message)

@@ -10,7 +10,7 @@ from dsh.core.cleanup import CleanupPromise
 from dsh.javascript.runtime import JavaScriptRuntimeError, encode, verify_resources, worker_environment
 
 RESOURCE_ROOT = Path(__file__).with_name('validator')
-MANIFEST_SHA256 = '88f0f70ca832534e5c1a95a54c2e03303d67146dce86aef950741045f74d7f84'
+MANIFEST_SHA256 = 'dd22434e682a356559e09cc16d1342d9fa51928d6f8a0a1234baffde069fd59e'
 
 
 def bootstrap():
@@ -49,6 +49,9 @@ class CurrentOutputValidator:
     async def _exchange(self, operation):
         async with self.lock:
             try:
+                if self.process is not None and self.process.returncode is not None:
+                    await self._reap()
+                    self.process = None
                 if self.process is None:
                     # This task owns spawn to exit even if its caller departs.
                     self.process = await asyncio.create_subprocess_exec(str(verify_resources()),
@@ -70,6 +73,9 @@ class CurrentOutputValidator:
                 return result['result']
             except BaseException:
                 await self._reap()
+                # Fail this operation without reusing the dead pipe for the
+                # next tool on the same connection.
+                self.process = None
                 raise
 
     async def observe(self, operation):

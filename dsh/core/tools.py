@@ -4,13 +4,15 @@ import asyncio
 import inspect
 import json
 import math
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 
 from dsh.cordis.plugin import Plugin
 from dsh.cordis.schema import Schema
 from dsh.cordis.errors import ThrownValueError
 from dsh.cordis.utils import Tracker
 from dsh.cordis.json_text import stringify_json
+from dsh.core.abort import abort_reason_error
+from dsh.core.cancellation import aborted
 from dsh.llm.error import HarnessError, stringify_value
 from dsh.core.json_schema import (
     JsonSchemaError, assert_supported_json_schema, assert_object_json_schema,
@@ -312,10 +314,12 @@ class Tool:
                  timeout_ms: Optional[float] = None,
                  concurrency_classifier: Optional[Callable[[Any], Any]] = None,
                  canonical: bool = False,
-                 project_content: Optional[Callable[..., Any]] = None):
+                 project_content: Optional[Callable[..., Any]] = None,
+                 validate_input: Optional[Callable[[Dict[str, Any], Any], Awaitable[List[str]]]] = None):
         self.name = name
         self.description = description
         self.parameters = parameters
+        self._validate_input = validate_input
         self.handler = handler
         self.execution_mode = execution_mode if execution_mode in ("parallel", "exclusive") else "parallel"
         self._present_call = present_call
@@ -335,7 +339,10 @@ class Tool:
                 "parameters": _json_snapshot(self.parameters)}
 
     def validate_arguments(self, args: Any) -> List[str]:
-        return _schema_violations(args, self.parameters, "")
+        # External providers can own a richer parameter dialect. Always check
+        # the JSON object boundary before handing arguments to their validator.
+        schema = self.parameters if self._validate_input is None else {"type": "object"}
+        return _schema_violations(args, schema, "")
 
     def present_call(self, args: Any) -> Any:
         if self._present_call is None or self.validate_arguments(args):
@@ -358,6 +365,13 @@ class Tool:
                       ctx: Any = None) -> Any:
         if self.canonical:
             violations = self.validate_arguments(args)
+            if not violations and self._validate_input is not None:
+                violations = await self._validate_input(self.parameters, args)
+                signal = getattr(run_context, "signal", None)
+                if aborted(signal):
+                    raise abort_reason_error(signal)
+                if not isinstance(violations, list) or not all(isinstance(issue, str) for issue in violations):
+                    raise TypeError('tool "%s" validateInput must return a list of violations' % self.name)
             if violations:
                 raise ToolArgsError(self.name, violations)
             result = self.handler(args, run_context)
@@ -1116,6 +1130,7 @@ class ToolsService:
                 definition.get("isConcurrencySafe") or definition.get("is_concurrency_safe"),
                 canonical,
                 definition.get("projectContent") or definition.get("project_content"),
+                validate_input=definition.get("validateInput") if canonical else None,
             )
         elif spec_name and (handler is not None or callable(tool_or_spec)):
             tool = Tool(spec_name, description or "", parameters or {},
@@ -1171,7 +1186,12 @@ class ToolsService:
                     or (output.get("presentationMeta") is not None
                         and not callable(output.get("presentationMeta")))):
                 raise TypeError('tool "%s" output must declare { schema, render, presentationMeta? }' % tool.name)
-            _assert_supported_schema(tool.parameters, "parameters")
+            if tool._validate_input is None:
+                _assert_supported_schema(tool.parameters, "parameters")
+            else:
+                if not callable(tool._validate_input) or tool.parameters.get("type") != "object":
+                    raise TypeError('tool "%s" validateInput requires a callable and object parameters' % tool.name)
+                tool.parameters = _json_snapshot(tool.parameters)
             _assert_supported_schema(output["schema"], "output.schema")
         if tool.timeout_ms is not None and (
                 isinstance(tool.timeout_ms, bool)

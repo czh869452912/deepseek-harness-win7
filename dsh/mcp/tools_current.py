@@ -12,15 +12,24 @@ class McpToolRegistrationError(McpLocalError):
 
 
 async def sync_tools(client, ctx, opts, previous, eligible=lambda: True):
+    # A later SDK list fetch can replace or evict its cache while these tools
+    # are still registered. Keep headers and output checks on the same
+    # declaration as the input schema until the next successful swap.
+    definitions = {}
+
     class Adapter:
         async def request(self, packet, signal=None, timeout=60000):
             if packet['method'] == 'tools/list':
                 if 'tools' not in (client.getServerCapabilities() or {}):
                     return dict(tools=[])
-                return await client.listTools(None,dict(cacheMode='refresh',signal=opts['signal']))
+                listing = await client.listTools(None, dict(cacheMode='refresh', signal=opts['signal']))
+                definitions.update((tool['name'], tool) for tool in listing['tools'])
+                return listing
             try:
                 async with combined_signals(signal,opts['signal']) as combined:
-                    result = await client.callTool(packet['params'],dict(signal=combined,timeout=timeout))
+                    params = packet['params']
+                    result = await client.callTool(params, dict(signal=combined, timeout=timeout,
+                                                                toolDefinition=definitions[params['name']]))
                 if result.get('isError') is True and opts.get('redact') is not None:
                     return dict(isError=True,content=[dict(type='text',text=opts['redact'](extract_text(result.get('content',[]),packet['params']['name'])))])
                 return result
@@ -29,4 +38,5 @@ async def sync_tools(client, ctx, opts, previous, eligible=lambda: True):
                     raise McpLocalError(opts['redact'](describe_error(error))) from None
                 raise
     return await bridge(Adapter(),ctx,dict(opts,currentContract=True,eligible=eligible,
+        schemaValidator=getattr(client, 'schema_validator', None),
         registrationFailure='throw',registrationErrorFactory=McpToolRegistrationError),previous)

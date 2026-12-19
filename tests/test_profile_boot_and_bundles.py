@@ -101,7 +101,9 @@ def test_native_install_anchor_uses_the_shipped_cli_identity():
             assert copied.read_bytes() == path.read_bytes()
 
 
-def test_compose_profile_4_layer_cascading():
+def test_compose_profile_4_layer_cascading(monkeypatch):
+    # The optional telemetry switch adds a fifth layer after CLI overlays.
+    monkeypatch.delenv("DSH_TELEMETRY_DISABLED", raising=False)
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create user home patch
         home_patch = os.path.join(tmpdir, "cordis.patch.yml")

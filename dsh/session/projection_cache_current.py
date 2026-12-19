@@ -18,20 +18,29 @@ PROJECTION_CACHE_SPEC = define_domain(dict(name='session_projcache', version=7, 
     invalidRecords='backup-and-skip', layout='per-record', tables=dict(sessions=domain_table(checkpoint_record))))
 
 
-def identity_of(header, inherited_event_count):
+def lifecycle_identity_of(header):
     field = header.get if isinstance(header, dict) else lambda key, default=None: getattr(header, key, default)
-    cut = SessionLogOffset(inherited_event_count)
-    if not field('isSeeded') and cut != 0:
-        raise ValueError('unseeded projection-cache identity inherited event count must be 0')
-    result = dict(formatVersion=field('version'), createdAt=field('createdAt'), isSeeded=field('isSeeded'), inheritedEventCount=cut)
+    result = dict(formatVersion=field('version'), createdAt=field('createdAt'), isSeeded=field('isSeeded'))
     if field('cwd') is not None:
         result['cwd'] = field('cwd')
     return result
 
 
+def identity_of(header, inherited_event_count):
+    identity = lifecycle_identity_of(header)
+    cut = SessionLogOffset(inherited_event_count)
+    if not identity['isSeeded'] and cut != 0:
+        raise ValueError('unseeded projection-cache identity inherited event count must be 0')
+    return dict(identity, inheritedEventCount=cut)
+
+
 def lifecycle_matches(stored, expected):
     return (stored.get('createdAt') == expected['createdAt'] and stored.get('cwd') == expected.get('cwd') and
-        stored.get('isSeeded', False) == expected['isSeeded'] and stored.get('inheritedEventCount', 0) == expected['inheritedEventCount'])
+            stored.get('isSeeded', False) == expected['isSeeded'])
+
+
+def _matches_cut(stored, expected):
+    return lifecycle_matches(stored, expected) and stored.get('inheritedEventCount', 0) == expected['inheritedEventCount']
 
 
 class CurrentSessionProjectionCache(SessionProjectionCache):
@@ -40,7 +49,7 @@ class CurrentSessionProjectionCache(SessionProjectionCache):
         sid = header['id'] if isinstance(header, dict) else header.id
         record = self.table.get(sid)
         return (record['rows'] if record is not None and record['identity'].get('formatVersion') == expected['formatVersion'] and
-            lifecycle_matches(record['identity'], expected) else {})
+            _matches_cut(record['identity'], expected) else {})
 
     def cachedPredecessorTitle(self, header, inherited_event_count):
         expected = identity_of(header, inherited_event_count)
@@ -49,7 +58,7 @@ class CurrentSessionProjectionCache(SessionProjectionCache):
         if record is None:
             return None
         stored = record['identity']
-        if not lifecycle_matches(stored, expected) or ('formatVersion' in stored and stored['formatVersion'] >= expected['formatVersion']):
+        if not _matches_cut(stored, expected) or ('formatVersion' in stored and stored['formatVersion'] >= expected['formatVersion']):
             return None
         values = self.ctx.get('sessionProjections').viewCheckpoint(record['rows'], ['title'])
         return dict(asOfSeq=-1, values=values) if values else None
@@ -65,7 +74,7 @@ class CurrentSessionProjectionCache(SessionProjectionCache):
 class HeaderSessionProjectionCache(CurrentSessionProjectionCache):
     """Header-only views never seed a fold or claim an exact log cut."""
     def _header_record(self, header, predecessor=False):
-        expected = identity_of(header, 0)
+        expected = lifecycle_identity_of(header)
         sid = header['id'] if isinstance(header, dict) else header.id
         record = self.table.get(sid)
         if record is None:
@@ -74,8 +83,7 @@ class HeaderSessionProjectionCache(CurrentSessionProjectionCache):
         version = stored.get('formatVersion')
         matches = ((version is None or version < expected['formatVersion']) if predecessor
                    else version == expected['formatVersion'])
-        if not matches or any(stored.get(key, default) != expected.get(key, default)
-                              for key, default in (('createdAt', None), ('cwd', None), ('isSeeded', False))):
+        if not matches or not lifecycle_matches(stored, expected):
             return None
         return record
 

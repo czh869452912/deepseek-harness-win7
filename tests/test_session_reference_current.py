@@ -9,6 +9,7 @@ from dsh.cordis.context import Context
 from dsh.context.session_reference import mention
 from dsh.context.session_reference_current import CurrentSessionReferenceResolver
 from dsh.core.abort import AbortController
+from dsh.core.session import SessionHeader
 from dsh.session.query_current import CurrentSessionQueryService
 from dsh.spill.spill_store import SpillStore
 from scripts.oracles.agent_machine_current_python import ScriptAdapter
@@ -18,6 +19,43 @@ from scripts.session_format_oracle import json_equal
 from tests.test_agent_machine_current import mount, create, message
 
 CASES = json.loads((Path(__file__).parents[1] / 'scripts/oracles/session_reference_current_cases.json').read_text(encoding='utf-8'))
+
+
+@pytest.mark.asyncio
+async def test_candidates_use_live_titles_and_cached_fork_and_subagent_labels():
+    ctx = Context()
+    records = [dict(header=SessionHeader(sid, created_at=10, cwd='C:/same', version=4, is_seeded=True))
+               for sid in ('self', 'child', 'uncached', 'live')]
+    agent = SimpleNamespace(id='self', session=SimpleNamespace(header=records[0]['header']))
+    live = SimpleNamespace(id='live')
+
+    async def listed(signal):
+        return records
+
+    def cached(header, keys):
+        assert header.id in ('child', 'uncached') and set(keys) == {'title', 'subagent'}
+        if header.id == 'child':
+            return dict(values=dict(title='Investigate startup', subagent=dict(label='Researcher')))
+
+    def snapshot(session, keys):
+        assert session is live and set(keys) == {'title', 'subagent'}
+        return dict(values=dict(title='New name', subagent=dict(mode='continuable')))
+
+    ctx.set_service('sessionQuery', SimpleNamespace(listSessions=listed))
+    ctx.set_service('sessions', SimpleNamespace(list=lambda: [live]))
+    ctx.set_service('sessionProjectionCache', SimpleNamespace(cachedSnapshot=cached))
+    ctx.set_service('sessionProjections', SimpleNamespace(snapshot=snapshot))
+    try:
+        await ctx.plugin(CurrentSessionReferenceResolver)
+        resolver = ctx.sessionReferenceResolver
+        rows = await resolver.listCandidates(agent)
+        assert [(row['label'], row['displayTitle']) for row in rows] == [
+            ('Investigate startup', 'Researcher'), ('uncached', 'uncached'), ('New name', 'New name')]
+        assert await resolver.listCandidates(agent, 'investigate') == rows[:1]
+        assert await resolver.remoteExportCandidates(agent, 'researcher', AbortController().signal) == [
+            dict(rows[0], mention=mention('child', 'Researcher'))]
+    finally:
+        await ctx.fiber.dispose()
 
 
 @pytest.mark.parametrize('case', CASES, ids=lambda case: case['case'])

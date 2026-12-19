@@ -13,7 +13,7 @@ async def observe(workspace=None):
     from dsh.api.session_list_authorized import AuthorizedSessionList
     from dsh.storage.hub import StoragePlugin
     from dsh.storage.plugins import StorageJsonPlugin,StorageDomainPlugin
-    from dsh.session.projection_cache_current import HeaderSessionProjectionCachePlugin
+    from dsh.boot.plugin_registry import resolve_harness_plugin
     from dsh.core.session import SessionHeader
     from dsh.core.abort import AbortController
     fixture=await setup((workspace or WORKSPACE)/'native');ctx=fixture.ctx;rows=[];opens=[]
@@ -23,7 +23,8 @@ async def observe(workspace=None):
         for plugin,config in [(StoragePlugin,None),(StorageJsonPlugin,dict(root=str((workspace or WORKSPACE)/'native-storage'))),(StorageDomainPlugin,dict(backend='json'))]:await ctx.plugin(plugin,config)
         listing=AuthorizedSessionList(ctx,1);await listing.initialize()
         await ctx.sessionProjections.register(dict(key='title',stateVersion=1,stateSchema=str,init=lambda *_:'Title',apply=lambda state,event:state,wire=dict(viewSchema=str,view=lambda state:state)))
-        await ctx.plugin(HeaderSessionProjectionCachePlugin,dict(writeEveryEvents=1000,writeIntervalMs=60000))
+        cache_plugin = resolve_harness_plugin('@deepseek-ai/dsh-session-projection-cache')
+        await ctx.plugin(cache_plugin,dict(writeEveryEvents=1000,writeIntervalMs=60000))
         handle=await ctx.agents.create(dict(sessionId='summary',meta=dict(cwd='C:/summary',createdAt=100),agentOptions=dict(provider='script',model='model')));session=handle.agent.session
         rows.append(dict(name='blank-live',value=listing.summaryFor(session)))
         session.append('user/message',dict(id='prompt',role='user',content=[dict(type='text',text='hello')],source=dict(kind='user')),'append')
@@ -65,4 +66,5 @@ def prepare(output):
 if __name__=='__main__':
     probe.native=observe
     probe.main('rc022_session_summary.mts','Actual Session/Agent/projection-handle/JSONL/storage-domain/header-cache list summaries: live blankness and recency, summary-excluded image limits, exact versus cached hints, seeded header rows, format status, cold cache misses, attached Sessions without Agents, wire failure isolation and cancellation. Cached list reads count actual persistence opens. Seeded and missing cold headers are explicit controlled row inputs; scheduling is separately verified.',
-        [Path(__file__).resolve(),ROOT/'dsh/api/session_list_authorized.py',ROOT/'dsh/session/query_current.py',ROOT/'dsh/session/projection_cache_current.py'],prepare=prepare)
+        [Path(__file__).resolve(),ROOT/'dsh/api/session_list_authorized.py',ROOT/'dsh/session/query_current.py',
+         ROOT/'dsh/boot/plugin_registry_current.py',ROOT/'dsh/session/projection_cache_current.py'],prepare=prepare)

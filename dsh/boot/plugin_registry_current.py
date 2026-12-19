@@ -64,7 +64,7 @@ CURRENT_HARNESS_PLUGIN_CLASSES = {
     '@deepseek-ai/dsh-llm-pi-ai': 'dsh.llm.llm_pi_ai:CurrentLLMPiAiPlugin',
     '@deepseek-ai/dsh-token-meter': 'dsh.llm.token_meter_current:CurrentTokenMeterPlugin',
     '@deepseek-ai/dsh-session-persistence-jsonl': 'dsh.session.jsonl_backend_current:CurrentJsonlSessionPersistencePlugin',
-    '@deepseek-ai/dsh-session-projection-cache': 'dsh.session.projection_cache_current:CurrentSessionProjectionCachePlugin',
+    '@deepseek-ai/dsh-session-projection-cache': 'dsh.session.projection_cache_current:HeaderSessionProjectionCachePlugin',
     '@deepseek-ai/dsh-session-query-sqlite': 'dsh.session.query_current:CurrentSqliteSessionQueryPlugin',
     '@deepseek-ai/dsh-session-stats': 'dsh.session.stats_current:CurrentSessionStatsPlugin',
     '@deepseek-ai/dsh-session-telemetry-otel': 'dsh.session.telemetry_otel_current:CurrentOpenTelemetrySessionBackend',

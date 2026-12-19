@@ -1,11 +1,66 @@
 """Actual shipped rc022 installation, without candidate registry/anchor patches."""
 import json
+from types import SimpleNamespace
+
 import pytest
 
 from dsh.boot.profile_boot import run_profile, compose_profile
 from dsh.core.abort import AbortController
 from dsh.cordis.fiber import FiberState
 from dsh.boot.profile import compose_entries
+
+
+@pytest.mark.asyncio
+async def test_web_restart_lists_saved_and_forked_titles_without_opening_logs(tmp_path, monkeypatch):
+    home = str(tmp_path / 'home')
+    monkeypatch.setenv('DSH_HOME', home)
+    monkeypatch.setenv('DSH_TELEMETRY_MODE', 'DISABLED')
+    signal = AbortController().signal
+
+    async def start():
+        return await run_profile(dict(profile='web', dshHome=home,
+            args=['--host', '127.0.0.1', '--port', '0', '--no-open'], waitForExit=False))
+
+    app = await start()
+    ctx = app['ctx']
+    try:
+        await ctx.sessionController.create(dict(sessionId='saved', cwd=str(tmp_path), agentPreset='minimal'))
+        session = ctx.sessions.get('saved')
+        session.append('turn/start', dict(turn=1))
+        session.append('user/message', dict(id='u', role='user', source=dict(kind='user'),
+            content=[dict(type='text', text='hello')]), 'append')
+        session.append('turn/end', dict(turn=1, reason=dict(kind='completed')))
+        await ctx.sessionController.rename(dict(sessionId='saved', title='项目笔记'))
+        child = (await ctx.sessionController.fork(dict(sessionId='saved')))['sessionId']
+        assert ctx.sessions.get(child).inheritedEventCount > 0
+        await ctx.sessionController.rename(dict(sessionId=child, title='Forked plan'))
+        live = (await ctx.sessionController.list({}, signal))['items']
+        recency = {row['sessionId']: row['updatedAt'] for row in live}
+    finally:
+        app['shutdown'].shutdown(0)
+        await app['shutdown'].wait()
+
+    app = await start()
+    ctx = app['ctx']
+    try:
+        async def unexpected_open(*args, **kwargs):
+            pytest.fail('Listing and reference completion must only use headers and cached projections')
+
+        monkeypatch.setattr(ctx.sessionPersistence, 'open', unexpected_open)
+        cold = (await ctx.sessionController.list({}, signal))['items']
+        assert {row['sessionId']: row['updatedAt'] for row in cold} == recency
+        titles = {'saved': '项目笔记', child: 'Forked plan'}
+        assert {row['sessionId']: row['projections']['values']['title'] for row in cold} == titles
+        for row in cold:
+            assert row['projections']['kind'] == 'cached' and not row['blank']
+            assert 'imageLimits' not in row['projections']['values']
+        target = SimpleNamespace(id='target', session=SimpleNamespace(header=SimpleNamespace(cwd=str(tmp_path))))
+        candidates = await ctx.sessionReferenceResolver.listCandidates(target, signal=signal)
+        assert {row['sessionId']: row['displayTitle'] for row in candidates} == titles
+        assert not ctx.agents.list() and not ctx.sessions.list()
+    finally:
+        app['shutdown'].shutdown(0)
+        await app['shutdown'].wait()
 
 
 @pytest.mark.asyncio

@@ -24,8 +24,9 @@ async def test_passive_history_exact_cut_and_header_only_cache(tmp_path):
     assert rows['missing-projections']['value'] is None
     assert not rows['seeded-header-cache']['wrongCutSeeds']
     assert rows['seeded-header-cache']['value']==dict(asOfSeq=9,values=dict(title='Seeded title'))
+    assert rows['cache-lifecycle-refusal']['value'] is None
     assert rows['predecessor-title']['current'] is None
-    assert rows['predecessor-title']['predecessor']['asOfSeq']==9
+    assert rows['predecessor-title']['predecessor']==dict(asOfSeq=9,values=dict(title='Seeded title'))
     assert rows['migration-hints']['value']==dict(kind='migration-required',values=dict(title='Seeded title'))
     assert rows['migration-hints']['reads']==0 and rows['passive']['agents']==0
 

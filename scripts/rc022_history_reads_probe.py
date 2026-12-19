@@ -18,7 +18,7 @@ async def observe(workspace=None):
     from dsh.api.session_history_authorized import SessionHistoryReads
     from dsh.storage.hub import StoragePlugin
     from dsh.storage.plugins import StorageJsonPlugin, StorageDomainPlugin
-    from dsh.session.projection_cache_current import HeaderSessionProjectionCachePlugin
+    from dsh.boot.plugin_registry import resolve_harness_plugin
     from dsh.core.abort import AbortController
     from dsh.core.session import SessionHeader
     fixture=await setup((workspace or WORKSPACE)/'native');ctx=fixture.ctx;rows=[];observed=[]
@@ -32,7 +32,8 @@ async def observe(workspace=None):
             await ctx.plugin(plugin,config)
         await ctx.sessionProjections.register(dict(key='title', stateVersion=1, stateSchema=str, init=lambda *_:'Title', apply=lambda state,event:state,
             wire=dict(viewSchema=str, view=lambda state:state)))
-        await ctx.plugin(HeaderSessionProjectionCachePlugin,dict(writeEveryEvents=1000,writeIntervalMs=60000))
+        cache_plugin = resolve_harness_plugin('@deepseek-ai/dsh-session-projection-cache')
+        await ctx.plugin(cache_plugin,dict(writeEveryEvents=1000,writeIntervalMs=60000))
         history=SessionHistoryReads(ctx)
         handle=await ctx.agents.create(dict(sessionId='history',meta=dict(cwd='C:/history'),agentOptions=dict(provider='script',model='model')))
         session=handle.agent.session
@@ -102,4 +103,5 @@ def prepare(output):
 if __name__=='__main__':
     probe.native=observe
     probe.main('rc022_history_reads.mts','Actual Session/Agent/journal/query/projection and JSON storage-domain/cache providers: passive live/cold history cuts, message/turn windows, bounded assistant output, exact projections, header-only seeded cache identity and predecessor title. Migration stat is a controlled collaborator; reads must avoid activation. Passive subscriptions and full controller boot are separate.',
-        [Path(__file__).resolve(),ROOT/'dsh/api/session_history_authorized.py',ROOT/'dsh/api/session_authorized.py',ROOT/'dsh/session/projection_cache_current.py'],prepare=prepare)
+        [Path(__file__).resolve(),ROOT/'dsh/api/session_history_authorized.py',ROOT/'dsh/api/session_authorized.py',
+         ROOT/'dsh/boot/plugin_registry_current.py',ROOT/'dsh/session/projection_cache_current.py'],prepare=prepare)

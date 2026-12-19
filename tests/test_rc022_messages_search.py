@@ -4,7 +4,7 @@ import pytest
 
 from dsh.boot.plugin_registry import resolve_harness_plugin
 from dsh.web.messages_search_current import CurrentWebSearchDeepSeek
-from scripts.rc022_messages_search_probe import observe as observe_provider
+from scripts.rc022_messages_search_probe import cases, observe as observe_provider
 from scripts.rc022_messages_search_plugin_probe import observe as observe_plugin
 
 
@@ -17,9 +17,16 @@ async def test_real_messages_search_account_ownership_and_failure_corpus(tmp_pat
     rows = await observe_provider()
     (tmp_path/'messages-search-observations.json').write_text(json.dumps(rows), encoding='utf-8')
     assert len(rows) == 72
-    for row in rows[1:]:
+    inputs = cases()
+    assert len(inputs) == len(rows) - 1
+    for case, row in zip(inputs, rows[1:]):
         assert row['listeners'] == 0
         assert len(row['hits']) <= 1
+        if case['mode'] in ('header-abort', 'body-abort', 'unauthorized-body-abort'):
+            assert len(row['hits']) == 1
+            assert row['result']['code'] == 'WEB_ABORTED'
+            rejected = case['mode'] == 'unauthorized-body-abort' and case['account'] == 'token'
+            assert ('reject:account-token' in row['events']) == rejected
         for record in row['records']:
             assert record['body']['thinking'] == dict(type='disabled')
         for hit in row['hits']:

@@ -39,7 +39,10 @@ async def native():
     return result
 
 
-def main(observer='rc022_events.mts', scope=None, extra_inputs=(), prepare=None, node_args=(), plain_node=False):
+def main(observer='rc022_events.mts', scope=None, extra_inputs=(), prepare=None, node_args=(), plain_node=False,
+         *, tsx_node_args=()):
+    if plain_node and tsx_node_args:
+        raise ValueError('tsx_node_args requires the tsx loader')
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('source','node','output'):parser.add_argument('--'+name,type=Path,required=True)
     args=parser.parse_args();source=args.source.resolve();output=args.output.resolve()
@@ -47,7 +50,9 @@ def main(observer='rc022_events.mts', scope=None, extra_inputs=(), prepare=None,
     assert subprocess.check_output(['git','-C',str(source),'rev-parse','HEAD'],encoding='utf-8').strip()==TARGET
     assert not subprocess.check_output(['git','-C',str(source),'status','--porcelain','--untracked-files=no'],encoding='utf-8').strip()
     prepared = prepare(output) if prepare is not None else []
-    loader=[] if plain_node else [str(source/'node_modules/tsx/dist/cli.mjs'),'--tsconfig',str(source/'tsconfig.base.json')]
+    # tsx launches a separate Node process. Its flags must follow cli.mjs.
+    loader=[] if plain_node else [str(source/'node_modules/tsx/dist/cli.mjs'),*tsx_node_args,
+                                  '--tsconfig',str(source/'tsconfig.base.json')]
     command=[str(args.node.resolve()),*node_args,*loader,str(ROOT/'scripts/oracles'/observer),str(source),*[str(path) for path in prepared]]
     report=dict(target_upstream=TARGET,command=command,scope=scope or 'Waterfall single-use delegates, symbol identity, parallel observer mode, empty listener key removal. Config resolution/update lifecycle remains separate.')
     start=time.monotonic()

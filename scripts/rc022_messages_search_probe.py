@@ -126,5 +126,11 @@ async def observe():
 
 if __name__=='__main__':
     probe.native=observe
+    # Node 24.9 fetch weakly references the request's abort controller. A
+    # startup GC between headers and cancellation can detach its listener
+    # while the fixture deliberately holds the body open. Give just this
+    # observer enough initial heap for the corpus, keeping real aborts and
+    # the original deadlines on both sides.
     probe.main('rc022_messages_search.mts','Actual native Messages search and bound account/API credentials, 401, request recording and cancellation.',
-        [Path(__file__).resolve(),ROOT/'dsh/web/messages_search_current.py',ROOT/'dsh/host/http_request.py'],prepare=prepare)
+        [Path(__file__).resolve(),ROOT/'dsh/web/messages_search_current.py',ROOT/'dsh/host/http_request.py'],prepare=prepare,
+        tsx_node_args=('--initial-old-space-size=64','--min-semi-space-size=12'))

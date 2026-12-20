@@ -6,6 +6,7 @@ import pytest
 from scripts.rc022_package_view_probe import observe
 from scripts import rc022_package_view_probe as probe
 from dsh.boot.plugin_package_view import view_profile_package
+from tests.waiting_process import publish_pids, wait_for_pids, waiting_command
 
 
 @pytest.mark.asyncio
@@ -32,17 +33,39 @@ async def test_owned_package_view_execution_environment_and_deadlines(tmp_path, 
     assert absent['cause'].code=='ENOENT'
 
 
+def test_waiting_process_publishes_only_complete_pids(tmp_path, monkeypatch):
+    pidfile = tmp_path / 'pids.json'
+
+    def split_write(path, data, *, encoding):
+        with path.open('w', encoding=encoding) as stream:
+            assert not pidfile.exists()
+            stream.write(data[:2])
+            stream.flush()
+            assert not pidfile.exists()
+            stream.write(data[2:])
+
+    monkeypatch.setattr(Path, 'write_text', split_write)
+    publish_pids(pidfile, [123, 456])
+    assert json.loads(pidfile.read_text(encoding='utf-8')) == [123, 456]
+    assert list(tmp_path.iterdir()) == [pidfile]
+
+
+@pytest.mark.asyncio
+async def test_failed_readiness_reaps_the_waiting_task(tmp_path):
+    pidfile = tmp_path / 'pid.json'
+    pidfile.write_text('', encoding='utf-8')
+    task = asyncio.create_task(asyncio.sleep(30))
+    with pytest.raises(json.JSONDecodeError):
+        await wait_for_pids(task, pidfile)
+    assert task.cancelled()
+
+
 @pytest.mark.asyncio
 async def test_package_view_task_cancellation_reaps_child_before_return(tmp_path):
-    script=tmp_path/'waiting.py'
     pidfile=tmp_path/'pid.json'
-    script.write_text('import json,os,time\nfrom pathlib import Path\nPath('+repr(str(pidfile))+').write_text(json.dumps(os.getpid()),encoding="utf-8")\ntime.sleep(30)\n',encoding='utf-8')
-    task=asyncio.create_task(view_profile_package(str(tmp_path),'pkg',dict(command=sys.executable,args=[str(script)],fields=[],timeoutMs=10000)))
-    for _ in range(200):
-        if pidfile.exists():break
-        await asyncio.sleep(.01)
-    assert pidfile.exists()
-    pid=json.loads(pidfile.read_text(encoding='utf-8'))
+    command, *args = waiting_command(pidfile)
+    task=asyncio.create_task(view_profile_package(str(tmp_path),'pkg',dict(command=command,args=args,fields=[],timeoutMs=10000)))
+    pid = await wait_for_pids(task, pidfile)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):await task
     if sys.platform=='win32':

@@ -8,6 +8,7 @@ from dsh.boot.plugin_git_connection import check_github_connection,check_git_con
 from dsh.boot.plugin_install_spec import parse_install_spec
 from dsh.boot.plugin_package_view import _execute_package_query
 from dsh.core.abort import AbortController
+from tests.waiting_process import wait_for_pids, waiting_command
 
 
 @pytest.mark.asyncio
@@ -76,22 +77,23 @@ async def test_cancellation_joins_parent_and_descendant_with_open_stream(tmp_pat
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
     kernel.OpenProcess.argtypes=[ctypes.c_ulong,ctypes.c_int,ctypes.c_ulong];kernel.OpenProcess.restype=ctypes.c_void_p
     kernel.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_ulong];kernel.CloseHandle.argtypes=[ctypes.c_void_p]
-    pidfile=tmp_path/'pids.json';script=tmp_path/'tree.py'
-    script.write_text('import json,os,subprocess,sys,time\nfrom pathlib import Path\nchild=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"])\nPath('+repr(str(pidfile))+').write_text(json.dumps([os.getpid(),child.pid]),encoding="utf-8")\nsys.stderr.write("started\\n");sys.stderr.flush()\ntime.sleep(30)\n',encoding='utf-8')
+    pidfile=tmp_path/'pids.json'
+    command=waiting_command(pidfile, tree_stream='stderr')
     with (tmp_path/'tree.log').open('wb') as stream:
-        task=asyncio.create_task(_execute_package_query(str(tmp_path),[sys.executable,str(script)],dict(timeoutMs=10000,_stderrFile=stream)))
-        for _ in range(200):
-            if pidfile.exists():break
-            await asyncio.sleep(.01)
-        assert pidfile.exists()
-        handles=[kernel.OpenProcess(0x100000,False,pid) for pid in json.loads(pidfile.read_text(encoding='utf-8'))]
-        assert all(handles)
+        task=asyncio.create_task(_execute_package_query(str(tmp_path),command,dict(timeoutMs=10000,_stderrFile=stream)))
+        pids = await wait_for_pids(task, pidfile)
+        handles=[kernel.OpenProcess(0x100000,False,pid) for pid in pids]
         try:
+            assert len(handles) == 2 and all(handles)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):await task
             statuses=[kernel.WaitForSingleObject(handle,0) for handle in handles]
-            (tmp_path/'git-cancellation-observations.json').write_text(json.dumps(dict(pids=json.loads(pidfile.read_text(encoding='utf-8')),wait_statuses=statuses)),encoding='utf-8')
+            (tmp_path/'git-cancellation-observations.json').write_text(json.dumps(dict(pids=pids,wait_statuses=statuses)),encoding='utf-8')
             assert statuses==[0,0]
         finally:
-            for handle in handles:kernel.CloseHandle(handle)
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            for handle in handles:
+                if handle:kernel.CloseHandle(handle)
     assert (tmp_path/'tree.log').read_bytes()==b'started\r\n'

@@ -12,6 +12,7 @@ import pytest
 from dsh.client.analytics_environment_query_current import queryEnvironment
 from dsh.core.abort import AbortController
 from scripts.rc022_analytics_query_probe import observe
+from tests.waiting_process import wait_for_pids, waiting_command
 
 ROOT=Path(__file__).resolve().parents[1]
 NODE=Path(os.environ.get('DSH_RC022_NODE') or shutil.which('node') or 'node')
@@ -42,13 +43,10 @@ async def test_spawn_exception_is_private_and_contained(monkeypatch):
 @pytest.mark.asyncio
 async def test_task_cancellation_waits_for_process_and_pipe_cleanup(tmp_path):
     path=tmp_path/'pid.txt'
-    code='import os,time;open(%r,"w").write(str(os.getpid()));time.sleep(60)'%str(path)
-    operation=asyncio.create_task(queryEnvironment(sys.executable,['-c',code],dict(timeoutMillis=60000,maxOutputBytes=128)))
-    for _ in range(400):
-        if path.exists():break
-        await asyncio.sleep(.005)
-    assert path.exists()
-    pid=int(path.read_text(encoding='utf-8'));operation.cancel()
+    command, *args = waiting_command(path, seconds=60)
+    operation=asyncio.create_task(queryEnvironment(command,args,dict(timeoutMillis=60000,maxOutputBytes=128)))
+    pid = await wait_for_pids(operation, path, attempts=400, interval=.005)
+    operation.cancel()
     with pytest.raises(asyncio.CancelledError):await asyncio.wait_for(operation,3)
     assert not any(t.name=='analytics-environment-query-reader' for t in threading.enumerate())
     if os.name=='nt':

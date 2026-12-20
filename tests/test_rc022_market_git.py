@@ -16,6 +16,7 @@ from dsh.core.abort import AbortController
 from dsh.util.file_lock_022 import with_file_lock, holder_exited
 from dsh.util.plugin_detail import DetailFailure
 from scripts.rc022_market_git_probe import fixture, observe_fixture
+from tests.waiting_process import waiting_command
 
 
 def cache(root, **overrides):
@@ -128,11 +129,15 @@ async def test_git_failure_deletes_clone_and_does_not_poison_retry(tmp_path):
     await owner.settled()
 
 
+def waiting_ssh(pidfile, monkeypatch):
+    command = waiting_command(pidfile, seconds=60)
+    monkeypatch.setenv('GIT_SSH_COMMAND', ' '.join(shlex.quote(value.replace('\\', '/')) for value in command))
+
+
 @pytest.mark.asyncio
 async def test_actual_git_timeout_owns_ssh_descendant(tmp_path, monkeypatch):
-    script = tmp_path/'ssh.py'; pid = tmp_path/'pid'
-    script.write_text('import os,time\nopen('+repr(str(pid))+',"w").write(str(os.getpid()))\ntime.sleep(60)\n', encoding='utf-8')
-    monkeypatch.setenv('GIT_SSH_COMMAND', ' '.join(shlex.quote(value.replace('\\', '/')) for value in [sys.executable, str(script)]))
+    pid = tmp_path/'pid'
+    waiting_ssh(pid, monkeypatch)
     owner = cache(tmp_path, timeoutMs=1500, transports=['ssh'])
     started = time.monotonic()
     with pytest.raises(DetailFailure) as error:
@@ -149,9 +154,8 @@ async def test_actual_git_timeout_owns_ssh_descendant(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['caller', 'lifetime', 'task'])
 async def test_cancel_real_ssh_process_and_remove_clone(tmp_path, monkeypatch, mode):
-    script = tmp_path/'ssh.py'; pid = tmp_path/'pid'
-    script.write_text('import os,time\nopen('+repr(str(pid))+',"w").write(str(os.getpid()))\ntime.sleep(60)\n', encoding='utf-8')
-    monkeypatch.setenv('GIT_SSH_COMMAND', ' '.join(shlex.quote(value.replace('\\', '/')) for value in [sys.executable, str(script)]))
+    pid = tmp_path/'pid'
+    waiting_ssh(pid, monkeypatch)
     caller, lifetime = AbortController(), AbortController()
     owner = cache(tmp_path, lifetime=lifetime.signal, transports=['ssh'])
     task = asyncio.create_task(owner.read('ssh://git@git.example/o/r.git', None, 'README', 100, caller.signal))

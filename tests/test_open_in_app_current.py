@@ -53,10 +53,12 @@ def test_real_detached_child_outlives_host_scrubs_credentials_and_preserves_lite
 from pathlib import Path
 root=Path(sys.argv[1])
 keys=('DEEPSEEK_API_KEY','OPENAI_API_KEY','TEST_SECRET','DSH_PRIVATE','EXPLICIT_TOKEN','ELECTRON_RUN_AS_NODE','OPEN_APP_VISIBLE')
-(root/'started.json').write_text(json.dumps(dict(argv=sys.argv[2:],env={key:os.environ.get(key) for key in keys},pid=os.getpid())),encoding='utf-8')
+(root/'started.tmp').write_text(json.dumps(dict(argv=sys.argv[2:],env={key:os.environ.get(key) for key in keys},pid=os.getpid())),encoding='utf-8')
+(root/'started.tmp').replace(root/'started.json')
 deadline=time.monotonic()+15
 while not (root/'release').exists() and time.monotonic()<deadline:time.sleep(.01)
-(root/'finished').write_text('survived',encoding='utf-8')
+(root/'finished.tmp').write_text('survived',encoding='utf-8')
+(root/'finished.tmp').replace(root/'finished')
 ''',encoding='utf-8')
     parent.write_text('''import asyncio,sys
 from dsh.host.open_in_app_resolver_current import launch_detached_app

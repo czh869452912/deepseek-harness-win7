@@ -1,11 +1,10 @@
 import asyncio
-import json
-from pathlib import Path
 import sys
 import pytest
 from dsh.boot.plugin_package_run import run_package_process
 from dsh.core.abort import AbortController
 from scripts.rc022_package_run_probe import observe
+from tests.waiting_process import wait_for_pids, waiting_command
 
 
 @pytest.mark.asyncio
@@ -61,16 +60,13 @@ async def test_owned_tree_stops_before_run_record_is_removed(tmp_path,ending):
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
     kernel.OpenProcess.argtypes=[ctypes.c_ulong,ctypes.c_int,ctypes.c_ulong];kernel.OpenProcess.restype=ctypes.c_void_p
     kernel.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_ulong];kernel.CloseHandle.argtypes=[ctypes.c_void_p]
-    pidfile=tmp_path/'pids.json';script=tmp_path/'tree.py'
-    script.write_text('import json,os,subprocess,sys,time\nfrom pathlib import Path\nchild=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"])\nPath('+repr(str(pidfile))+').write_text(json.dumps([os.getpid(),child.pid]),encoding="utf-8")\nprint("started",flush=True)\ntime.sleep('+('0.5' if ending=='parent-exit' else '30')+')\n',encoding='utf-8')
-    task=asyncio.create_task(run_package_process(str(tmp_path),[sys.executable,str(script)],dict(outputBytes=4096)))
-    for _ in range(200):
-        if pidfile.exists() and (tmp_path/'.plugin-manager/run.json').exists():break
-        await asyncio.sleep(.01)
-    assert pidfile.exists() and (tmp_path/'.plugin-manager/run.json').exists()
-    pids=json.loads(pidfile.read_text(encoding='utf-8'));handles=[kernel.OpenProcess(0x100000,False,pid) for pid in pids]
-    assert all(handles)
+    pidfile=tmp_path/'pids.json'
+    command=waiting_command(pidfile, seconds=.5 if ending=='parent-exit' else 30, tree_stream='stdout')
+    task=asyncio.create_task(run_package_process(str(tmp_path),command,dict(outputBytes=4096)))
+    pids = await wait_for_pids(task, pidfile, run_record=tmp_path/'.plugin-manager/run.json')
+    handles=[kernel.OpenProcess(0x100000,False,pid) for pid in pids]
     try:
+        assert len(handles) == 2 and all(handles)
         if ending=='cancel':
             task.cancel()
             with pytest.raises(asyncio.CancelledError):await task
@@ -81,4 +77,8 @@ async def test_owned_tree_stops_before_run_record_is_removed(tmp_path,ending):
         assert all(kernel.WaitForSingleObject(handle,0)==0 for handle in handles)
         assert not (tmp_path/'.plugin-manager/run.json').exists()
     finally:
-        for handle in handles:kernel.CloseHandle(handle)
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        for handle in handles:
+            if handle:kernel.CloseHandle(handle)

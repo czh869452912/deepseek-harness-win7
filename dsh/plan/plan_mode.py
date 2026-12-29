@@ -12,7 +12,7 @@ from dsh.cordis.awaiting import await_callback_result
 from dsh.cordis.plugin import Plugin
 from dsh.core.session import Session
 from dsh.interaction.user_questions import UserQuestionError
-from dsh.llm.message import create_user_message
+from dsh.llm.message import create_user_message, producer_source
 
 EXIT_PLAN_MODE = "exit_plan_mode"
 REVIEW_ID = "plan-review"
@@ -148,7 +148,7 @@ class PlanModeController:
             return None
         text = 'The user switched this session to plan mode.' if target else 'The user switched this session back to the default mode.'
         return create_user_message(dict(content=[dict(type='text', text=text)],
-            source=dict(kind='plugin', plugin='plan-mode', form='notice', summary=text)))
+            source=producer_source(session, 'plan-mode', form='notice', summary=text)))
 
     def set(self, agent, active):
         session = self._resolve_session(agent)

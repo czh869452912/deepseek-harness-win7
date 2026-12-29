@@ -8,6 +8,7 @@ from dsh.cordis.plugin import Plugin
 from dsh.core.session import SessionSeq, is_replacement_surface_event
 from dsh.core.surface import SurfaceManager
 from dsh.core.session.json import UNDEFINED
+from dsh.llm.message import is_compact_checkpoint
 from dsh.diagnostics.invariants import registration_result
 
 PACKAGE_NAME = "@deepseek-ai/dsh-compaction"
@@ -34,11 +35,11 @@ def _same(left: Any, right: Any) -> bool:
 
 
 class _Trace:
-    def __init__(self, surface_factory: Any = SurfaceManager) -> None:
+    def __init__(self, surface_factory: Any = SurfaceManager, **surface_options: Any) -> None:
         self.open_turn: Any = None
         self.compaction: Optional[Dict[str, Any]] = None
         self.surface_events: Any = []
-        self.surface = surface_factory(self.surface_events)
+        self.surface = surface_factory(self.surface_events, **surface_options)
 
 
 def _id(value: Any, label: str, fail: Callable[[str], None]) -> None:
@@ -120,7 +121,7 @@ def _validate(trace: _Trace, event: Dict[str, Any], fail: Callable[[str], None])
     opened = trace.compaction
     if kind == "user/message" and is_replacement_surface_event(event):
         source = data["source"]
-        if source.get("kind") == "plugin" and source.get("plugin") == "compact":
+        if is_compact_checkpoint(source):
             identity = source.get("compactionId", UNDEFINED)
             command = source.get("sourceCommandId", UNDEFINED)
             _id(identity, "compaction checkpoint compactionId", fail)
@@ -201,10 +202,12 @@ def install(ctx: Any, fail: Callable[[str], None]) -> Callable[[], None]:
             trace.compaction["summarized"] = transition["kind"] == "summary"
 
     def seed(session: Any) -> _Trace:
-        # Replay with the owning Session's surface grammar. Current v3 uses
-        # startSeq/endSeq and an in-history system head; historical Sessions
-        # retain their own grammar for explicit legacy consumers.
-        trace = _Trace(type(session.surface))
+        # The current surface class defaults to v3. Replay v4 with the
+        # owning session's message projections and developer events.
+        options = {}
+        if getattr(session, 'format_version', 3) == 4:
+            options = dict(format_version=4, projections=session.surface.fold.projections)
+        trace = _Trace(type(session.surface), **options)
         traces[session] = trace
         stale = _orphans(session.events)
         for event in session.events:

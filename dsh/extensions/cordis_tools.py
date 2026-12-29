@@ -7,7 +7,7 @@ import re
 
 from dsh.core.json_schema import _dump
 from dsh.extensions.inspect_registry import _throw_if_aborted, _JS_SPACE
-from dsh.llm.message import create_user_message
+from dsh.llm.message import create_user_message, producer_source
 
 
 def json_text(value, depth=0):
@@ -253,5 +253,5 @@ async def pre_step(ctx, payload, next_fn):
     for pid in ids:
         reference = ctx.get('dynamicCordisRunner').reference(payload['agent'], pid)
         contexts.append(create_user_message(dict(content=[dict(type='text', text=render_unavailable_reference(pid) if reference is None else render_reference(reference))],
-            source=dict(kind='plugin', plugin='tool-cordis', form='instructions'))))
+            source=producer_source(payload['agent'].session, 'tool-cordis', form='instructions'))))
     return dict(decision, messages=list(decision['messages']) + contexts)

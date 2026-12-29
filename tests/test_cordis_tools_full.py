@@ -110,16 +110,16 @@ async def test_cordis_reference_version_and_diagnostics_through_canonical_web(tm
                        modelSelection=ctx.get('agentDefaultModel').currentSelection())
         decision = await agent.dispatch.waterfall('agent/pre-step', payload, next_fn)
         assert decision['startsRequestSeries'] is True
-        references = [msg for msg in decision['messages'] if msg.get('source', {}).get('plugin') == 'tool-cordis']
+        references = [msg for msg in decision['messages'] if msg.get('source', {}).get('kind') == 'tool-cordis']
         assert len(references) == 1
         injected = references[0]
         assert injected['id'] and injected['role'] == 'user'
-        assert injected['source'] == dict(kind='plugin', plugin='tool-cordis', form='instructions')
+        assert injected['source'] == dict(kind='tool-cordis', form='instructions')
         assert 'Use Package pkg-1 as the base' in injected['content'][0]['text']
         assert 'mode="update"' in injected['content'][0]['text']
         assert source not in injected['content'][0]['text']
         foreign_decision = await foreign.dispatch.waterfall('agent/pre-step', payload, next_fn)
-        foreign_reference = next(msg for msg in foreign_decision['messages'] if msg.get('source', {}).get('plugin') == 'tool-cordis')
+        foreign_reference = next(msg for msg in foreign_decision['messages'] if msg.get('source', {}).get('kind') == 'tool-cordis')
         assert 'unavailable in the current Session' in foreign_reference['content'][0]['text']
         with pytest.raises(ValueError, match='packageId requires pluginId'):
             await call('cordis_inspect_self', packageId='pkg-2')
@@ -131,7 +131,7 @@ async def test_cordis_reference_version_and_diagnostics_through_canonical_web(tm
         assert (await call('cordis_inspect_self', pluginId=pid))['state'] == 'stopped'
         await call('cordis_undefine', pluginId=pid)
         removed = await agent.dispatch.waterfall('agent/pre-step', payload, next_fn)
-        removed_reference = next(msg for msg in removed['messages'] if msg.get('source', {}).get('plugin') == 'tool-cordis')
+        removed_reference = next(msg for msg in removed['messages'] if msg.get('source', {}).get('kind') == 'tool-cordis')
         assert 'unavailable in the current Session' in removed_reference['content'][0]['text']
         with pytest.raises(ValueError, match='dynamic plugin'):
             await call('cordis_run', pluginId=pid, packageId='pkg-2', mode='run')

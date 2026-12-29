@@ -86,6 +86,40 @@ async def test_loader_resolves_all_four_real_companions_and_reverses_ownership(t
 
 
 @pytest.mark.asyncio
+async def test_v4_checkpoint_requires_matching_compaction_before_publication():
+    from dsh.core.runtime_v4 import SessionV4Plugin
+    from dsh.llm.message import create_message, create_user_message
+
+    ctx = Context()
+    try:
+        await ctx.plugin(SessionV4Plugin)
+        await ctx.plugin(InvariantRegistry)
+        await ctx.plugin(CompactionInvariantPlugin)
+        session = ctx.sessions.create('checkpoint')
+        session.append('developer/message', dict(turn=1, step=1, message=create_message(dict(
+            role='developer', source=dict(kind='tool-registry'),
+            content=[dict(type='tool-removal', toolName='old_tool')]))), 'append')
+        content = [dict(type='text', text='summary')]
+        session.append('user/message', create_user_message(dict(source=dict(kind='user'), content=content)), 'append')
+        session.append('compaction/start', dict(compactionId='expected', turn=None))
+        session.append('compaction/summary', dict(compactionId='expected', shadowedRange=dict(start=0, end=1),
+                                                   shadowedSeqs=[0, 1], shadowedTokenCount=10))
+        checkpoint = create_user_message(dict(source=dict(kind='compact-checkpoint', compactionId='wrong'),
+                                              content=content))
+        replacement = dict(op='replace', startSeq=0, endSeq=1)
+        with pytest.raises(InvariantError, match='checkpoint id wrong does not match'):
+            session.append('user/message', checkpoint, replacement, [2, 3, 0, 1])
+        assert session.events[-1]['type'] == 'compaction/summary'
+        valid = create_user_message(dict(source=dict(kind='compact-checkpoint', compactionId='expected'),
+                                         content=content))
+        session.append('user/message', valid, replacement, [2, 3, 0, 1])
+        session.append('compaction/end', dict(compactionId='expected', turn=None))
+        assert session.surface.nodes == [4]
+    finally:
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
 async def test_companion_global_ownership_disposal_reload_and_same_id_sessions():
     ctx = await environment()
     try:

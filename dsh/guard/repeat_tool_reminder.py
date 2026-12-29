@@ -11,7 +11,7 @@ from dsh.cordis.plugin import Plugin
 from dsh.cordis.schema import Schema
 from dsh.cordis.utils import _js_own_enumerable_keys, _js_string_length
 from dsh.cordis.json_text import normalize_json_string as _normalize_string, stringify_json as _stringify
-from dsh.llm.message import create_user_message
+from dsh.llm.message import create_user_message, producer_source
 
 
 def sort_json_value(value: Any) -> Any:
@@ -173,8 +173,8 @@ class RepeatToolReminderPlugin(Plugin):
             notice = None
             if reminder is not None:
                 notice = create_user_message(dict(content=[dict(type="text", text=reminder)],
-                    source=dict(kind="plugin", plugin="repeat-tool-reminder", form="notice",
-                                summary="{} × {}".format(tool_name, count))))
+                    source=producer_source(agent.session, "repeat-tool-reminder", form="notice",
+                                           summary="{} × {}".format(tool_name, count))))
             decision = await next_fn()
             if notice is not None:
                 contexts = [notice] + list(decision.get("additionalContexts") or [])

@@ -70,6 +70,53 @@ def test_original_current_reference_contract(case):
 
 
 @pytest.mark.asyncio
+async def test_v4_reference_retains_summary_and_excludes_developer_messages(tmp_path):
+    from dsh.llm.message import create_message, create_user_message
+    from scripts.rc022_subagent_fixture import setup
+
+    ctx = (await setup(tmp_path)).ctx
+    try:
+        await ctx.plugin(CurrentSessionReferenceResolver)
+        source = await ctx.agents.create(dict(sessionId='source'))
+        session = source.agent.session
+        old = session.append('user/message', create_user_message(dict(
+            source=dict(kind='user'), content=[dict(type='text', text='old text')])), 'append')['seq']
+        lifecycle = dict(compactionId='compact-1', turn=None)
+        start = session.append('compaction/start', lifecycle)
+        summary = session.append('compaction/summary', dict(compactionId='compact-1', summary='saved summary',
+            provider='script', model='model', shadowedRange=dict(start=old, end=old), shadowedSeqs=[old],
+            shadowedTokenCount=10))
+        session.append('user/message', create_user_message(dict(
+            source=dict(kind='compact-checkpoint', compactionId='compact-1'),
+            content=[dict(type='text', text='saved summary')])), dict(op='replace', startSeq=old, endSeq=old),
+            [start['seq'], summary['seq'], old])
+        session.append('compaction/end', lifecycle)
+        session.append('turn/start', dict(turn=1))
+        session.append('step/start', dict(turn=1, step=1))
+        session.append('developer/message', dict(turn=1, step=1, message=create_message(dict(
+            role='developer', source=dict(kind='tool-registry'),
+            content=[dict(type='tool-removal', toolName='private_tool')]))), 'append')
+        session.append('user/message', create_user_message(dict(
+            source=dict(kind='user'), content=[dict(type='text', text='latest question')])), 'append')
+        session.append('step/end', dict(turn=1, step=1))
+        session.append('turn/end', dict(turn=1, reason=dict(kind='completed')))
+        await ctx.sessions.flush(session)
+        await source.dispose()
+        target = await ctx.agents.create(dict(sessionId='target'))
+        result = await ctx.sessionReferenceResolver.prepare(target.agent, [], [dict(sessionId='source')])
+        context = result['additionalContext']
+        facts, = context['source']['references']
+        assert facts['compacted'] and facts['capturedFormatVersion'] == 4
+        assert facts['originalMessages'] == facts['retainedMessages'] == 2
+        prompt = context['content'][0]['text']
+        assert 'saved summary' in prompt and 'latest question' in prompt
+        assert 'private_tool' not in prompt and 'old text' not in prompt
+        await target.dispose()
+    finally:
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
 async def test_real_agent_references_cold_v3_surface_and_saves_readable_full_snapshot(tmp_path):
     ctx = await mount(tmp_path)
     ctx.set_service('sessionQuery', CurrentSessionQueryService(ctx))

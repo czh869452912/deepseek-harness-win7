@@ -33,6 +33,18 @@ def create_user_message(input_data: Dict[str, Any]) -> Dict[str, Any]:
 createUserMessage = create_user_message
 
 
+def producer_source(session: Any, kind: str, **metadata: Any) -> Dict[str, Any]:
+    """Use the producer's own kind for v4 and the historical wrapper for v3."""
+    if getattr(session, 'format_version', 3) == 4:
+        return dict(kind=kind, **metadata)
+    return dict(kind='plugin', plugin=kind, **metadata)
+
+
+def is_compact_checkpoint(source: Dict[str, Any]) -> bool:
+    return (source.get('kind') == 'compact-checkpoint' or
+            (source.get('kind') == 'plugin' and source.get('plugin') == 'compact'))
+
+
 def create_system_message(text: str, plugin: str, format_version: int = 3) -> Dict[str, Any]:
     if format_version == 4:
         return create_message(dict(role='system', source=dict(kind='system-prompt'),

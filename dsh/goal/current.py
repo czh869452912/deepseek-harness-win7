@@ -11,7 +11,7 @@ from dsh.goal.fold_current import DEFINITION
 from dsh.goal.service import GoalService, GoalError, max_rounds
 from dsh.goal.tools import CanonicalToolGoal, goal_value, render_wrapup, summary
 from dsh.llm.error import HarnessError
-from dsh.llm.message import create_user_message
+from dsh.llm.message import create_user_message, producer_source
 from dsh.typert.remote import Remote
 
 
@@ -286,7 +286,8 @@ class CurrentToolGoal(CanonicalToolGoal):
         goal = goals.complete(agent, ref) if action == 'complete' else goals.block(agent, ref, dict(code='model-reported', message=reason))
         if authority:
             execution.deferContext(create_user_message(dict(content=render_wrapup(goal['objective'], reason if action=='blocked' else None),
-                source=dict(kind='plugin', plugin='tool-goal', form='notice', summary=summary(action + ': ' + goal['objective'])))))
+                source=producer_source(agent.session, 'tool-goal', form='notice',
+                                       summary=summary(action + ': ' + goal['objective'])))))
         return goal_value(goal)
 
     def assert_resume(self, goals, agent, ref, action):

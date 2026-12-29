@@ -10,7 +10,7 @@ from dsh.cordis.json_text import stringify_json
 from dsh.cordis.schema import Schema
 from dsh.core.cancellation import aborted
 from dsh.llm.llm_service import LlmError
-from dsh.llm.message import create_user_message
+from dsh.llm.message import create_user_message, is_compact_checkpoint
 from dsh.typert.remote import TypertRemoteService, Remote
 from .session_reference import SessionReferenceResolver, fail, mention, parse_text
 
@@ -70,15 +70,15 @@ def retain(snapshot, label, budget):
     original = []
     for event in snapshot['events']:
         data, kind = event['data'], event['type']
-        checkpoint = (kind == 'user/message' and data.get('source', {}).get('kind') == 'plugin'
-                      and data['source'].get('plugin') == 'compact')
         if kind == 'user/message':
+            checkpoint = is_compact_checkpoint(data['source'])
             if not checkpoint and data['source']['kind'] != 'user':
                 continue
             role, content = 'user', data['content']
         elif kind == 'assistant/message':
+            checkpoint = False
             role, content = 'assistant', data['message']['content']
-        elif kind in ('system/message', 'tool/result'):
+        elif kind in ('developer/message', 'system/message', 'tool/result'):
             continue
         else:
             raise ValueError('session-reference surface event: ' + kind)

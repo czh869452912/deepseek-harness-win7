@@ -1,4 +1,4 @@
-"""Run one controlled issue 23 replay from an isolated x64 Portable directory."""
+"""Run a controlled stream, interaction or overlay replay from a checkout or isolated x64 runtime."""
 
 import argparse
 import base64
@@ -17,7 +17,12 @@ from pathlib import Path
 from urllib.request import urlopen
 
 base = Path(__file__).resolve().parent
-sys.path.insert(0, str(base))
+if not __package__:
+    # Inside a guest the driver can sit next to python.exe. In a checkout,
+    # running this file directly only puts scripts/issue23 on sys.path.
+    sys.path.insert(0, str(base))
+    if base.name == "issue23" and base.parent.name == "scripts":
+        sys.path.insert(0, str(base.parent.parent))
 from dsh.host.browser_compat.plugin import SCRIPT
 from wsproto import ConnectionType, WSConnection
 from wsproto import events
@@ -142,6 +147,8 @@ def run(args):
     data.mkdir(parents=True)
     if args.interactions:
         (data / "interactions").touch()
+    if args.overlays:
+        (data / "overlays").touch()
     result = {
         "mode": mode,
         "page": args.page,
@@ -150,6 +157,7 @@ def run(args):
         "python": platform.python_version(),
         "adapter": hashlib.sha256(SCRIPT.encode()).hexdigest(),
         "isolated_vm": args.isolated_vm,
+        "offscreen": args.offscreen,
     }
     commands = subprocess.CREATE_NO_WINDOW
     host = browser = session = None
@@ -169,7 +177,7 @@ def run(args):
                 raise RuntimeError("Host exited with " + str(host.returncode))
             url = json.loads((data / "ready.json").read_text(encoding="utf-8"))["url"]
             argv = [
-                str(root / "dsh/office/bin/x64/browser/chrome.exe"),
+                str(args.browser.resolve() if args.browser else root / "dsh/office/bin/x64/browser/chrome.exe"),
                 "--no-sandbox",
                 "--remote-debugging-port=" + str(args.port),
                 "--user-data-dir=" + str(data / "browser-profile"),
@@ -178,6 +186,8 @@ def run(args):
                 "--disable-background-networking",
                 "about:blank",
             ]
+            if args.offscreen:
+                argv.insert(1, "--headless")
         else:
             root = Path.cwd()
             # Redirect only the disposable development copy to a test Host bootstrap.
@@ -189,6 +199,16 @@ def run(args):
             if code.count(entry) != 1:
                 raise RuntimeError("Desktop launch contract changed")
             carrier.write_text(code.replace(entry, json.dumps(str(base / "fixture.py"))), encoding="utf-8")
+            if args.offscreen:
+                main = app / "main.cjs"
+                code = main.read_text(encoding="utf-8")
+                show = "if(!window.isDestroyed())window.show();"
+                prefs = "webPreferences:{"
+                if code.count(show) != 1 or prefs not in code:
+                    raise RuntimeError("Desktop window contract changed")
+                main.write_text(code.replace(show, "").replace(
+                    prefs, prefs + "offscreen:true,backgroundThrottling:false,", 1
+                ), encoding="utf-8")
             os.environ.update(DSH_ISSUE23_WORK=str(data), DSH_TELEMETRY_MODE="DISABLED")
             argv = [
                 str(args.electron.resolve()),
@@ -455,6 +475,13 @@ def run(args):
 
         time.sleep(0.6)
         result["start"] = snap()
+        if args.overlays:
+            if __package__:
+                from .overlays import exercise
+            else:
+                from overlays import exercise
+            exercise(ev, call, esc, metric, snap, shot, result, data)
+            return
         if args.interactions:
             interactions(ev, call, click, press, esc, shot, result, data)
             end = result["end"] = snap()
@@ -526,22 +553,34 @@ def run(args):
                 host.wait(timeout=15)
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["web", "desktop"])
     parser.add_argument("out", type=Path, help="Fresh guest work directory")
     parser.add_argument("--port", type=int, default=18300)
     parser.add_argument("--page", choices=["default", "full"], default="default")
     parser.add_argument("--electron", type=Path)
-    parser.add_argument("--interactions", action="store_true", help="Check controls instead of timing a stream")
+    parser.add_argument("--browser", type=Path, help="Use an explicit Chromium 108 binary for Web")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--interactions", action="store_true", help="Check controls instead of timing a stream")
+    modes.add_argument("--overlays", action="store_true", help="Exercise subagent and job panels instead of timing a stream")
+    parser.add_argument("--offscreen", action="store_true", help="Run the overlay probe headlessly on a development host")
     parser.add_argument(
         "--isolated-vm",
         action="store_true",
         help="Allow unsandboxed Chromium only in a disposable offline guest",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.offscreen and not args.overlays:
+        parser.error("Offscreen samples must stay out of the interactive stream benchmark")
+    if args.mode != "web" and args.browser:
+        parser.error("Only Web accepts --browser")
     if args.interactions and args.page != "default":
         parser.error("Interaction checks use their own default-page fixture")
     if args.mode == "desktop" and not args.electron:
         parser.error("Desktop requires --electron")
-    run(args)
+    return args
+
+
+if __name__ == "__main__":
+    run(parse_args())

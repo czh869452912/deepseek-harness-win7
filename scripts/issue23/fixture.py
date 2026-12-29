@@ -5,7 +5,14 @@ import json
 import os
 import sys
 import time
+import traceback
 from pathlib import Path
+
+if not __package__:
+    # Both Web and Electron start this file in a separate Python process.
+    base = Path(__file__).resolve().parent
+    if base.name == "issue23" and base.parent.name == "scripts":
+        sys.path.insert(0, str(base.parent.parent))
 
 from dsh.boot.profile import init_profile, PROFILE_TEMPLATES
 from dsh.boot.profile_boot import run_profile
@@ -32,6 +39,10 @@ class Replay:
         return {"model": await self.resolve_model(provider, model), "stream": self.stream}
 
     async def stream(self, request):
+        if (self.out / "overlays").exists():
+            async for event in self.review(request["signal"]):
+                yield event
+            return
         boundary = self.ctx.agents.turnBoundaryOf(self.ctx.sessions.get("audit-seeded"))
         if boundary["lastTurn"] != 142:
             raise RuntimeError("Expected the first live turn to be 142")
@@ -47,6 +58,61 @@ class Replay:
                 await asyncio.sleep(0.1)
         yield {"type": "block-end", "index": 0, "block": {"type": "text", "text": "".join(parts)}}
         yield {"type": "finish", "reason": {"kind": "stop"}}
+
+    async def review(self, signal):
+        """Keep the three children active until the driver finishes measuring."""
+        yield dict(type="block-start", index=0, blockType="text")
+        parts = []
+        while not (self.out / "finish").exists() and not (self.out / "stop").exists():
+            signal.throwIfAborted()
+            part = "Checked %d. " % len(parts)
+            parts.append(part)
+            yield dict(type="text-delta", index=0, text=part)
+            await asyncio.sleep(0.1)
+        yield dict(type="block-end", index=0, block=dict(type="text", text="".join(parts)))
+        yield dict(type="finish", reason=dict(kind="stop"))
+
+
+async def exercise_overlays(ctx, out):
+    """Use the real registries and Remote projections, with no shell or network requests."""
+    from dsh.core.abort import NEVER_ABORTED
+
+    receipts = []
+    done = asyncio.get_running_loop().create_future()
+    try:
+        while not (out / "spawn").exists():
+            if (out / "stop").exists():
+                return
+            await asyncio.sleep(0.1)
+        parent = ctx.agents.get("audit-seeded")
+        for name in ("alice", "bravo", "charlie"):
+            receipts.append(await ctx.subagents.startActivation(dict(
+                provider="spawn", parent=parent, name=name, childId=name, label="Review " + name,
+                prompt=[dict(type="text", text="Inspect")], signal=NEVER_ABORTED, delivery="caller",
+                agentOptions=dict(provider="replay-fixture", model="paced"),
+            )))
+        job = ctx.jobs.start(dict(
+            kind="test", label="Overlay fixture", owner=parent.id,
+            run=lambda _: dict(done=done, cancel=lambda _: done.cancel()),
+        ))
+        while not (out / "finish").exists():
+            if (out / "stop").exists():
+                return
+            await asyncio.sleep(0.1)
+        done.set_result(dict(status="completed"))
+        results = await asyncio.gather(*(receipt["result"] for receipt in receipts))
+        status = await ctx.jobs.wait(job, 5000, parent.id)
+        summary = dict(children=[item["stopReason"] for item in results], job=status["status"])
+        tmp = out / "finished.tmp"
+        tmp.write_text(json.dumps(summary), encoding="utf-8")
+        tmp.replace(out / "finished.json")
+    except Exception:
+        (out / "overlay-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+    finally:
+        if not done.done():
+            done.set_result(dict(status="killed"))
+        for receipt in receipts:
+            await receipt["dispose"]()
 
 
 def tool_and_steering(session, turn):
@@ -147,6 +213,9 @@ async def seed(ctx, out):
     if agent.phase["kind"] != "idle" or state != [141, 141]:
         raise RuntimeError("Unexpected agent and session boundaries {!r}".format(state))
     (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    if (out / "overlays").exists():
+        task = asyncio.create_task(exercise_overlays(ctx, out))
+        ctx.effect(lambda: task.cancel)
 
 
 async def toggle_market(ctx, out):

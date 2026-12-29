@@ -35,13 +35,15 @@
       "Scope measured offsets to their positioned elements",
       "Reuse pristine stylesheet parses",
       "Batch generated inline declarations after anchor discovery",
-      "Expose reset for dynamic portal discovery"
+      "Expose reset for dynamic portal discovery",
+      "Identify private layout property registrations by object identity",
+      "Exclude locally positioned targets from discovery and fallback observers"
     ]
   },
   "output": {
     "path": "anchor.js",
-    "bytes": 121829,
-    "sha256": "2ffa77d59926295b76a8aee744a4ba96df75d0d18b888de2995ba14c329608e4"
+    "bytes": 122060,
+    "sha256": "d0ea743045935b159dceb732b264d7b86564b690ee002a9c7f5c3eed5cb435df"
   },
   "licenseSha256": "e60fc0de71d5f1c0581748da51af72fdb41f62f2bd803faa4ee21f9080d9da0b",
   "thirdPartyLicenses": [

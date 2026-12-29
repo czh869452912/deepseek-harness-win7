@@ -114,13 +114,35 @@ window.addEventListener('DOMContentLoaded',async()=>{
     if(!state.limitedShell||localStorage.getItem('dsh-win7-environment-dismissed')==='1')return;
     const chinese=state.locale==='zh-CN',notice=document.createElement('aside');
     notice.id='dsh-win7-environment-notice';notice.setAttribute('role','status');
-    Object.assign(notice.style,{position:'fixed',top:'8px',left:'50%',transform:'translateX(-50%)',zIndex:'2147483647',
-      padding:'10px 14px',border:'1px solid #82a7de',borderRadius:'8px',background:'#eef5ff',color:'#18314d',font:'14px Segoe UI,sans-serif',maxWidth:'85vw',boxShadow:'0 2px 8px #0002'});
+    // Keep the notice inside the caption. Wrapping below it intercepts clicks
+    // on the conversation header, including the live agent and job buttons.
+    const style=document.createElement('style');
+    style.textContent=`
+      #dsh-win7-environment-notice { display:none }
+      html[data-windows-titlebar]:not([data-fullscreen]) #dsh-win7-environment-notice {
+        --notice-end:max(160px, calc(100vw - env(titlebar-area-width, 100vw) + 8px));
+        position:fixed; top:4px; left:96px; right:var(--notice-end); margin:0 auto; z-index:2147483647;
+        width:max-content; max-width:calc(100vw - 96px - var(--notice-end));
+        height:calc(var(--dsh-windows-titlebar-height) - 8px); box-sizing:border-box;
+        display:flex; align-items:center; gap:6px; white-space:nowrap; -webkit-app-region:no-drag;
+        padding:2px 4px 2px 10px; border:1px solid #82a7de; border-radius:8px;
+        background:#eef5ff; color:#18314d; font:13px/18px "Segoe UI",sans-serif;
+      }
+      #dsh-win7-environment-notice span { overflow:hidden; text-overflow:ellipsis }
+      #dsh-win7-environment-notice button {
+        flex:none; height:24px; min-width:24px; padding:0 5px; border:0; border-radius:4px;
+        background:transparent; color:#15529c; font:inherit; cursor:pointer;
+      }
+      #dsh-win7-environment-notice button:hover { background:#dbeaff }
+      @media(max-width:720px) {
+        #dsh-win7-environment-notice span { display:none }
+      }`;
     const text=document.createElement('span');text.textContent=chinese?'基础环境可继续使用；升级 PowerShell 5.1 可改善终端与自动化兼容性。':'Basic use is available. PowerShell 5.1 improves terminal and automation compatibility. ';
-    const guide=document.createElement('button');guide.textContent=chinese?'查看离线升级指南':'Offline setup guide';guide.type='button';
+    notice.title=text.textContent.trim();
+    const guide=document.createElement('button');guide.textContent=chinese?'PowerShell 5.1 离线升级指南':'PowerShell 5.1 setup guide';guide.type='button';
     guide.addEventListener('click',()=>{ipcRenderer.invoke('dsh-desktop:setup-guide').catch(()=>{});});
     const close=document.createElement('button');close.textContent='×';close.type='button';close.setAttribute('aria-label',chinese?'关闭环境提示':'Dismiss environment notice');
     close.addEventListener('click',()=>{localStorage.setItem('dsh-win7-environment-dismissed','1');notice.remove();});
-    notice.append(text,guide,close);document.body.append(notice);
+    notice.append(style,text,guide,close);document.body.append(notice);
   }catch(error){console.error('Desktop environment notice:',error);}
 },{once:true});

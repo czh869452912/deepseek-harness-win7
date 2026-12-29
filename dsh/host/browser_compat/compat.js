@@ -885,7 +885,12 @@ function installColorMix() {
     invalidateStyles();
   }
   observeCSSOM(Element.prototype, 'attachShadow', 'value', requireOriginalScopes);
-  observeCSSOM(CSS, 'registerProperty', 'value', requireOriginalScopes);
+  observeCSSOM(CSS, 'registerProperty', 'value', (_, [definition]) => {
+    // The anchor adapter registers randomized, non-inheriting geometry
+    // variables on first use. Plugin properties can still affect colors.
+    if (typeof dshAnchorVendor !== 'undefined' && dshAnchorVendor.ownsRegistration(definition)) return;
+    requireOriginalScopes();
+  });
   observeCSSOM(Document.prototype, 'adoptedStyleSheets', 'set', invalidateStyles);
   function setDisabled(value) {
     const before = disabledProperty.get.call(this);

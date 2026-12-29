@@ -18,6 +18,22 @@ const bytes=await readFile(join(source,'css-anchor-positioning-fn.js'));
 assert.equal(hash(bytes),'3d81733ca68ad97aae0395ae4e3010dcf62d99ee828f0085f5cf6e2d70154ea0');
 let code=bytes.toString('utf8');
 function patch(before,after){assert.equal(code.split(before).length,2,`Vendor patch drift: ${before.slice(0,65)}`);code=code.replace(before,after);}
+// Only the vendor's own non-inheriting layout variables are independent of
+// the theme. Match the actual registration object, never a CSS name prefix.
+patch('function fu(e = [document]) {', `const dshRegistrations = new WeakSet();
+function dshRegisterLayoutProperty(definition) {
+  dshRegistrations.add(definition);
+  CSS.registerProperty(definition);
+}
+function ownsRegistration(definition) {return dshRegistrations.has(definition);}
+function fu(e = [document]) {`);
+patch('CSS.registerProperty({', 'dshRegisterLayoutProperty({');
+// Keep the complete set of possible anchors. Only skip locally managed
+// targets when collecting anchor(), position-area and position-try work.
+patch('let n = yield yf(a, r, { roots: t.roots }, u, d)',
+  'if (dshLocalTargets?.has(a)) continue; let n = yield yf(a, r, { roots: t.roots }, u, d)');
+patch('targets: Vl(t.roots, e)', 'targets: Vl(t.roots, e).filter(node => !dshLocalTargets?.has(node))');
+patch('let r = !1, i = yield zl(e);', 'if (dshLocalTargets?.has(e)) continue; let r = !1, i = yield zl(e);');
 // The vendor mutates the syntax tree in several passes. Cache only pristine
 // parses and give each pass a fresh copy via the bundled css-tree clone.
 patch('function q(e, t = !1) {', `const dshParsedCss = new Map();
@@ -167,7 +183,13 @@ function wf(entries, inline, roots) {
 // observer feedback loop and leaves obsolete UUID selectors in the document.
 assert.ok(code.includes('document.createElement("style")'));
 code=code.replaceAll('document.createElement("style")','dshCreateStyle()');
-patch('export { rp as default, np as patchAndPolyfillConstructedStylesheets };',`function dshReset(){
+patch('export { rp as default, np as patchAndPolyfillConstructedStylesheets };',`let dshLocalTargets;
+function dshApply(options) {
+  dshLocalTargets = options?.localTargets;
+  return rp(options);
+}
+function dshReset(){
+  dshLocalTargets = undefined;
   for(const release of dshCleanups.splice(0))release();
   for(const target of dshTargets){target.removeAttribute('data-dsh-anchor-compat');
     target.removeAttribute('data-anchor-polyfill');target.removeAttribute('data-anchor-polyfill-last-successful');}
@@ -180,7 +202,7 @@ patch('export { rp as default, np as patchAndPolyfillConstructedStylesheets };',
   dshWrites.clear();
 }
 function dshObservers(){return dshCleanups.length;}
-export {rp as apply,dshReset as reset,dshTargets as targets,dshAlign as align,dshObservers as observers,
+export {dshApply as apply,dshReset as reset,dshTargets as targets,dshAlign as align,dshObservers as observers,ownsRegistration,
   dshParseStats as parseStats,dshClearParseCache as clearParseCache};`);
 const result=await builder.build({stdin:{contents:code,sourcefile:'css-anchor-positioning-fn.js'},write:false,
   bundle:true,platform:'browser',format:'iife',globalName:'dshAnchorVendor',target:'chrome108',minify:true,legalComments:'inline',
@@ -190,7 +212,13 @@ const record={schema:1,package:manifest.name,version:manifest.version,license:ma
   source:'https://github.com/oddbird/css-anchor-positioning',
   npm:JSON.parse(await readFile(join(source,'registry.json'),'utf8')).dist,
   input:{path:'dist/css-anchor-positioning-fn.js',bytes:bytes.length,sha256:hash(bytes)},
-  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:['Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules','Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables','Read local stylesheets through the Host compatibility adapter','Scope measured offsets to their positioned elements','Reuse pristine stylesheet parses','Batch generated inline declarations after anchor discovery','Expose reset for dynamic portal discovery']},
+  build:{esbuild:builder.version,target:'chrome108',format:'iife',patches:[
+    'Collect/release autoUpdate observers','Preserve React stylesheet and inline ownership via generated adjacent rules',
+    'Read unsupported CSSOM anchor properties through custom-property bridge','Resolve pinned model and menu anchor variables',
+    'Read local stylesheets through the Host compatibility adapter','Scope measured offsets to their positioned elements',
+    'Reuse pristine stylesheet parses','Batch generated inline declarations after anchor discovery',
+    'Expose reset for dynamic portal discovery','Identify private layout property registrations by object identity',
+    'Exclude locally positioned targets from discovery and fallback observers']},
   output:{path:'anchor.js',bytes:output.length,sha256:hash(output)},
   licenseSha256:hash(await readFile(join(source,'LICENSE'))),
   thirdPartyLicenses:JSON.parse(await readFile(join(source,'third-party-inputs.json'),'utf8')),

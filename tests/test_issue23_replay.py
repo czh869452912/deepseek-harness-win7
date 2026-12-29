@@ -1,11 +1,17 @@
 """The benchmark must reject partial observations before computing tails."""
 
+import asyncio
 import json
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from scripts.issue23.fixture import history
+from scripts.issue23.fixture import exercise_overlays, history
+from scripts.issue23.overlays import check_snapshot
+from scripts.issue23.replay import parse_args
 from scripts.issue23.report import stats, summarize, validate
 
 
@@ -102,3 +108,113 @@ def test_ineligible_run(change):
     change(run)
     with pytest.raises(ValueError):
         validate(run)
+
+
+def test_overlay_replay_is_opt_in_and_separate_from_stream_benchmark():
+    args = parse_args(["web", "run"])
+    assert not (args.overlays or args.offscreen or args.interactions or args.isolated_vm)
+    assert args.browser is None
+    web = parse_args(["web", "run", "--browser", "chrome.exe", "--overlays", "--offscreen", "--page", "full"])
+    assert web.browser == Path("chrome.exe") and web.page == "full" and web.overlays and web.offscreen
+    assert not web.isolated_vm
+    desktop = parse_args(["desktop", "run", "--electron", "electron.exe", "--overlays", "--isolated-vm"])
+    assert desktop.electron == Path("electron.exe") and desktop.overlays and not desktop.offscreen
+
+
+def test_standalone_replay_and_host_bootstrap_without_pythonpath(tmp_path):
+    folder = Path(__file__).resolve().parents[1] / "scripts" / "issue23"
+    python = [sys.executable, "-I", "-B"]
+    result = subprocess.run(python + [str(folder / "replay.py"), "--help"], cwd=str(tmp_path),
+                            capture_output=True, timeout=30, check=True)
+    assert b"--overlays" in result.stdout
+    # Load the actual child entry without starting the server.
+    subprocess.run(python + ["-c", "import runpy, sys; runpy.run_path(sys.argv[1])", str(folder / "fixture.py")],
+                   cwd=str(tmp_path), timeout=30, check=True)
+
+
+@pytest.mark.parametrize("argv", [
+    ["web", "run", "--offscreen"],
+    ["web", "run", "--overlays", "--interactions"],
+    ["desktop", "run", "--overlays"],
+    ["desktop", "run", "--overlays", "--electron", "electron.exe", "--browser", "chrome.exe"],
+])
+def test_reject_incompatible_probe_options(argv):
+    with pytest.raises(SystemExit) as exc:
+        parse_args(argv)
+    assert exc.value.code == 2
+
+
+def overlay_state(opened=False):
+    state = observation()["before"]
+    state["anchor"].update(active=False, targets=0, observers=0, localTarget=opened, documentQueries=1)
+    state["color"].update(indexedScopes=True)
+    return state
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: s.update(state="hidden"),
+    lambda s: s.update(screen=[800, 600]),
+    lambda s: s.update(protocol="dsh-app:"),
+    lambda s: s.update(errors=1),
+    lambda s: s["anchor"].update(error="missing"),
+    lambda s: s["anchor"].update(localTarget=True),
+    lambda s: s["anchor"].update(active=True),
+    lambda s: s["anchor"].update(targets=1),
+    lambda s: s["anchor"].update(observers=1),
+    lambda s: s["anchor"].update(documentQueries=2),
+    lambda s: s["color"].update(indexedScopes=False),
+    lambda s: s["color"].update(fullScans=1),
+    lambda s: s["color"].update(errors=["style"]),
+])
+def test_overlay_replay_rejects_residual_work_and_invalid_samples(change):
+    baseline = overlay_state()
+    check_snapshot(overlay_state(True), baseline, True)
+    after = overlay_state()
+    check_snapshot(after, baseline, False)
+    change(after)
+    with pytest.raises(RuntimeError):
+        check_snapshot(after, baseline, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_overlay_fixture_releases_activations_on_completion_or_partial_failure(tmp_path, fail):
+    started, disposed, jobs = [], [], []
+    parent = SimpleNamespace(id="audit-seeded")
+
+    async def activate(options):
+        assert options["parent"] is parent and options["delivery"] == "caller"
+        name = options["name"]
+        if fail and name == "charlie":
+            raise RuntimeError("fixture activation failed")
+        started.append(name)
+        result = asyncio.get_running_loop().create_future()
+        result.set_result(dict(stopReason="completed"))
+
+        async def dispose():
+            disposed.append(name)
+
+        return dict(result=result, dispose=dispose)
+
+    def start(options):
+        assert options["owner"] == parent.id
+        jobs.append(options["run"](None))
+        return "job"
+
+    async def wait(job, timeout, owner):
+        assert (job, owner) == ("job", parent.id)
+        return await jobs[0]["done"]
+
+    ctx = SimpleNamespace(agents={parent.id: parent}, subagents=SimpleNamespace(startActivation=activate),
+                          jobs=SimpleNamespace(start=start, wait=wait))
+    (tmp_path / "spawn").touch()
+    (tmp_path / "finish").touch()
+    await exercise_overlays(ctx, tmp_path)
+    assert disposed == started == (["alice", "bravo"] if fail else ["alice", "bravo", "charlie"])
+    if fail:
+        assert "fixture activation failed" in (tmp_path / "overlay-error.txt").read_text(encoding="utf-8")
+        assert not jobs and not (tmp_path / "finished.json").exists()
+    else:
+        assert json.loads((tmp_path / "finished.json").read_text(encoding="utf-8")) == {
+            "children": ["completed"] * 3, "job": "completed",
+        }

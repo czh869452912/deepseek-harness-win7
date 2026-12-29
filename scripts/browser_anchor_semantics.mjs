@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {browserCompatibilityInput} from './browser_compat_input.mjs';
+import {checkOverlayPalette,checkMixedPanels,checkPinnedPanels} from './browser_overlay_semantics.mjs';
 const [source,out,legacyExecutable,modernExecutable]=process.argv.slice(2),root=process.cwd();
 assert.ok(source&&out,'Explicit Source and fresh output directory required');
 await fs.mkdir(out,{recursive:false});
@@ -47,6 +48,8 @@ try{
   result.rows.push({name:'skip-shared-non-darwin-menu-backing-reinsert'});
   await page.evaluate(()=>document.documentElement.style.setProperty('--anchor-user','preserved','important'));
   result.version=browser.version();
+  await checkOverlayPalette(browser,input.script,result.rows);
+  await checkMixedPanels(browser,input.script,result.rows);
   await page.evaluate(()=>{
     const style=document.querySelector('button').style;
     style.setProperty('anchor-name','--first','important');
@@ -314,9 +317,14 @@ try{
   });
   await sidebar.waitForFunction(()=>{
     const state=window.__dshAnchorCompatibility;
-    return !state.localTarget && state.targets>0 &&
-      !document.querySelector('.BB20QW_moreMenu').hasAttribute('data-dsh-menu-position');
-  });
+    const local=document.querySelector('.BB20QW_moreMenu');
+    const rect=local.getBoundingClientRect();
+    const other=document.querySelector('.other').getBoundingClientRect();
+    return state.localTarget && state.active && state.targets===1 &&
+      local.dataset.dshMenuPosition==='ordinary' && !local.hasAttribute('data-dsh-anchor-compat') &&
+      Math.abs(rect.left-400)<1 && Math.abs(rect.top-421)<1 &&
+      Math.abs(other.left-740)<1 && Math.abs(other.top-575)<1;
+  },null,{timeout:3000});
   await sidebar.evaluate(()=>{
     document.querySelector('.other').remove();
   });
@@ -385,6 +393,74 @@ try{
   });
   result.rows.push({name:'local-model-menu-and-nested-menu-placement'});
   await localPopups.close();
+  const agents=await browser.newPage({viewport:{width:800,height:600}});
+  agents.setDefaultTimeout(5000);
+  await agents.setContent(`<!doctype html><style>
+    button{position:fixed;left:412.671875px;top:51px;width:90px;height:28px}
+    [data-subagent-panel]{position:fixed;box-sizing:border-box;width:min(360px,calc(100vw - 32px));
+      height:150px;--dsh-frame-overlay-top:calc(40px + 20px)}
+    @keyframes spin {to{transform:rotate(360deg)}}
+    @keyframes dash {0%,100%{stroke-dashoffset:0}50%{stroke-dashoffset:-6}}
+    @media (prefers-reduced-motion:no-preference) {
+      .motion{animation:spin 1.5s linear infinite}
+      .arc{animation:dash 1.5s ease-in-out infinite}
+    }
+  </style><div data-subagent-action><button aria-haspopup="dialog">
+    <svg class="_spinner_fixture" data-state="ongoing" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">
+      <g class="motion"><circle r="9.5"/><circle class="arc" r="9.5"/></g>
+    </svg>
+  </button></div><svg data-state="ongoing" aria-hidden="true" viewBox="0 0 24 24">
+    <g class="motion"></g></svg>`);
+  await agents.addScriptTag({content:input.script});
+  await agents.evaluate(()=>{
+    const anchor=document.querySelector('button');
+    anchor.style.anchorName='--dsh-subagents-r1a';
+    const panel=document.createElement('div');
+    panel.dataset.subagentPanel='true';
+    panel.dataset.menuMaterial='translucent';
+    panel.setAttribute('role','dialog');
+    panel.style.setProperty('--dsh-menu-anchor','--dsh-menu-r7k');
+    panel.style.positionAnchor=anchor.style.anchorName;
+    document.body.append(panel);
+  });
+  async function checkAgents(x,y) {
+    await agents.waitForFunction(([x,y])=>{
+      const panel=document.querySelector('[data-subagent-panel]');
+      const rect=panel.getBoundingClientRect(),state=window.__dshAnchorCompatibility;
+      return panel.dataset.dshMenuPosition==='subagents' && !state.checks && !state.observers &&
+        Math.abs(rect.x-x)<0.1 && Math.abs(rect.y-y)<0.1;
+    },[x,y]);
+  }
+  await checkAgents(412.671875,84);
+  assert.equal(await agents.evaluate(async()=>{
+    let edits=0;
+    const observer=new MutationObserver(records=>{edits+=records.length});
+    observer.observe(document.querySelector('[data-subagent-panel]'),{attributeFilter:['style']});
+    for(let i=0;i<6;i++){
+      document.querySelector('button').className='update-'+i;
+      await new Promise(requestAnimationFrame);
+    }
+    observer.disconnect();
+    return edits;
+  }),0,'fractional anchor coordinates should settle without repeated style writes');
+  await agents.locator('button').evaluate(n=>{n.style.left='720px';n.style.top='500px';});
+  await checkAgents(424,345);
+  await agents.locator('button').evaluate(n=>{n.style.top='270px';});
+  await agents.locator('[data-subagent-panel]').evaluate(n=>{n.style.height='400px';});
+  await checkAgents(424,60);
+  await agents.setViewportSize({width:340,height:600});
+  await checkAgents(16,60);
+  await agents.locator('[data-subagent-panel]').evaluate(n=>n.remove());
+  await agents.waitForFunction(()=>!window.__dshAnchorCompatibility.localTarget);
+  const spinnerAnimations=()=>agents.locator('button svg').evaluate(svg=>
+    svg.getAnimations({subtree:true}).map(a=>[a.effect.target.localName,a.effect.getTiming().duration,
+      getComputedStyle(a.effect.target).animationTimingFunction]));
+  assert.deepEqual(await spinnerAnimations(),[['g',1500,'steps(18)'],['circle',1500,'steps(9)']]);
+  assert.equal(await agents.locator('body > svg g').evaluate(g=>getComputedStyle(g).animationTimingFunction),'linear');
+  await agents.emulateMedia({reducedMotion:'reduce'});
+  assert.deepEqual(await spinnerAnimations(),[]);
+  result.rows.push({name:'subagent-panel-placement-stable-writes-and-ongoing-motion'});
+  await agents.close();
   const literals=await browser.newPage();
   await literals.setContent('<style>#paint{background:color-mix(in srgb,#ff0000,#0000ff)}</style><div id="paint">literal</div>');
   await literals.addScriptTag({content:input.script});
@@ -975,8 +1051,9 @@ try{
       }));
       assert.deepEqual(native,{color:true,anchor:true,unchanged:true});
       result.rows.push({name:'modern-native-css',version:modern.version()});
+      await checkPinnedPanels(source,browser,modern,input.script,result.rows);
     }finally{await modern.close();}
-  }
+  }else await checkPinnedPanels(source,browser,null,input.script,result.rows);
   result.passed=true;
 }catch(error){result.failure=error.stack;}
 finally{await browser.close();await fs.writeFile(path.join(out,'observations.json'),JSON.stringify(result,null,2));}

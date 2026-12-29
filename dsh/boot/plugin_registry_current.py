@@ -97,6 +97,7 @@ CURRENT_HARNESS_PLUGIN_CLASSES = {
     '@deepseek-ai/dsh-commands': 'dsh.interaction.commands_current:CurrentCommandRuntime',
     '@deepseek-ai/dsh-tool-fs': 'dsh.fs.tools_current:CurrentPatchToolFs',
     '@deepseek-ai/dsh-fs-local': 'dsh.fs.local_current:CurrentFsLocal',
+    '@deepseek-ai/dsh-fs-sandbox': 'dsh.fs.sandbox_current:CurrentFsSandbox',
     '@deepseek-ai/dsh-fs-observation-policy': 'dsh.fs.fs_observation_policy:CurrentFsObservationPolicy',
     '@deepseek-ai/dsh-working-directory': 'dsh.session.working_directory:WorkingDirectoryService',
     '@deepseek-ai/dsh-subprocess-local': 'dsh.subprocess.local_authorized:AuthorizedLocalSubprocessRuntime',

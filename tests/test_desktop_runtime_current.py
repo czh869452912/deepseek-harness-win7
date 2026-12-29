@@ -61,6 +61,41 @@ async def test_canonical_desktop_routes_and_disposal(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_desktop_files_panel_directory_stream_and_close(tmp_path, monkeypatch):
+    """Exercise the actual sandbox provider and the Files tab's NDJSON carrier."""
+    monkeypatch.setenv('DSH_HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('DSH_TELEMETRY_MODE', 'DISABLED')
+    root = tmp_path / 'workspace'
+    root.mkdir()
+    runtime = await run_desktop_host(tmp_path / 'profile')
+    controller = AbortController()
+    try:
+        ctx = runtime.ctx
+        await ctx.workspaceController.create(dict(path=str(root)))
+        await ctx.sessionController.create(dict(sessionId='file-watch', workspaceId=ctx.workspaces.list()[0].id,
+                                                agentPreset='standard'))
+        payload = dict(endpoint='workspaceFiles/changes',
+                       payload=dict(args=dict(workspaceFileScopeId='file-watch', path=str(root))))
+        response = await runtime.fetch(dict(url='dsh-app://app/.dsh/remote-stream', method='POST',
+                                            body=json.dumps(payload).encode('utf-8'), signal=controller.signal))
+        assert response['status'] == 200
+        stream = response['body'].__aiter__()
+        try:
+            assert json.loads(await asyncio.wait_for(stream.__anext__(), 5)) == dict(kind='ready')
+            (root / 'new.txt').write_text('refresh', encoding='utf-8')
+            change = json.loads(await asyncio.wait_for(stream.__anext__(), 5))
+            assert change['kind'] == 'change'
+            assert Path(change['change']['absolutePath']) == root
+        finally:
+            controller.abort()
+            await stream.aclose()
+        assert not ctx.fs.watchers
+        assert not ctx.workspaceFiles.feed.followers
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_stream_body_bound_and_iterator_close():
     closed = []
     async def source():

@@ -168,6 +168,8 @@ Object.defineProperty(window, Symbol.for('deepseek-win7.host.stylesheets'), {
 });
 
 const escapedInlineDeclarations = String.raw`[style*="\\"]`;
+const elevationInline = `[style*="--dsw-elevation-"], ${escapedInlineDeclarations}`;
+const elevationParent = 'data-dsh-host-elevation-inline';
 // Keep the index local to one installation. Only plain sheets can be reused:
 // imports may finish loading without a mutation on the importing element.
 function inspectDocumentStyles(cache, facts) {
@@ -216,8 +218,10 @@ function scopeElevationRules(managed, externalScopes, inventory) {
   const original = 'body, body *';
   const prefix = '--dsw-elevation-';
   const derived = ['stroke', 'panel', 'prominent', 'soft'].map(name => prefix + name);
-  const inline = `[style*="${prefix}"], ${escapedInlineDeclarations}`;
-  const sources = new Set([inline, `:is(${inline}) > *`]);
+  // A [style] ancestor predicate makes Blink 108 restyle every descendant
+  // when a floating preview moves. Only an actual inline elevation override
+  // can require its immediate children to reset the inherited tokens.
+  const sources = new Set([elevationInline, `[${elevationParent}] > *`]);
   const found = new Set();
   let supported = !externalScopes;
   const readable = inventory.visit((rule, keys) => {
@@ -370,6 +374,7 @@ function installColorMix() {
   let theme = null;
   const projectedNames = new Map();
   const loadedLinks = new WeakMap(), elevationRules = new Map();
+  const elevationParents = new Set();
   const resolvedPalettes = new Map();
   const saved = new WeakMap(), mediaListeners = new Map();
   let disposed = false, pendingFrame = 0, interactionFrame = 0, watchFrame = 0;
@@ -510,17 +515,29 @@ function installColorMix() {
     }
     if (props && !props.size) inline.delete(element);
   }
+  const elevationCandidates = elevationInline + ',[' + elevationParent + ']';
+  function syncElevationParent(element) {
+    const mark = elevationRules.size > 0 && element.getRootNode() === document && element.matches(elevationInline);
+    element.toggleAttribute(elevationParent, mark);
+    if (mark) elevationParents.add(element);
+    else elevationParents.delete(element);
+  }
   function updateInline(records) {
     let changed = false, removed = false;
     for (const record of records) {
       if (record.attributeName === 'style') {
         const element = record.target;
+        if (elevationRules.size && element.matches(elevationCandidates)) syncElevationParent(element);
         if (!inline.has(element) && !element.getAttribute('style')?.includes('color-mix(')) continue;
         syncInline(element, element.getRootNode() !== document);
         changed = true;
       } else if (record.type === 'childList') {
         for (const node of record.addedNodes) {
           if (node.nodeType !== Node.ELEMENT_NODE || node.getRootNode() !== document) continue;
+          if (elevationRules.size) {
+            if (node.matches(elevationCandidates)) syncElevationParent(node);
+            if (node.childElementCount) for (const el of node.querySelectorAll(elevationCandidates)) syncElevationParent(el);
+          }
           if (node.matches(inlineSelector)) {syncInline(node); changed = true;}
           if (node.childElementCount) for (const el of node.querySelectorAll(inlineSelector)) {
             syncInline(el); changed = true;
@@ -528,6 +545,9 @@ function installColorMix() {
         }
         if (record.removedNodes.length) removed = true;
       }
+    }
+    if (removed) for (const element of elevationParents) {
+      if (element.getRootNode() !== document) syncElevationParent(element);
     }
     if (removed) for (const element of inline.keys()) {
       if (element.getRootNode() !== document) {syncInline(element, true); changed = true;}
@@ -606,9 +626,15 @@ function installColorMix() {
     // Include the new clones, reusing the original sheets inspected above.
     const inventory = inspectDocumentStyles(sheets, facts);
     syncMedia(inventory.media);
+    const hadElevation = elevationRules.size > 0;
     changingElevation = true;
     try {scopeElevationRules(elevationRules, externalScopes, inventory);}
     finally {changingElevation = false;}
+    if (!hadElevation && elevationRules.size) {
+      for (const el of document.querySelectorAll(elevationCandidates)) syncElevationParent(el);
+    } else if (!elevationRules.size) {
+      for (const el of elevationParents) syncElevationParent(el);
+    }
     scopeIndex = expressions.size ? indexPaletteScopes(tokens, externalScopes, inventory) : null;
     paletteState = null;
     facts.indexedScopes = scopeIndex !== null;
@@ -1035,6 +1061,7 @@ function installColorMix() {
     mediaListeners.clear();
     for (const [rule, selector] of elevationRules) if (rule.selectorText === selector) rule.selectorText = 'body, body *';
     elevationRules.clear();
+    for (const el of elevationParents) syncElevationParent(el);
     for (const element of inline.keys()) syncInline(element, true);
     inlineValues.clear(); facts.inlineElements = 0;
     themeSheet.remove(); themeKeys.clear();
@@ -1096,6 +1123,78 @@ manager.install();
   const rowSelector = slotStates.map(([, attribute]) => '[' + attribute + ']').join(',');
   const markedRows = new Set();
   const slotRules = new Set();
+  // Unqualified sibling selectors in the pinned sheets also run on
+  // unrelated div siblings (e.g. every line in a diff). Keep their native
+  // ordering, visibility tests and specificity. Ordinary chat rows already
+  // carry a key. Mark only the extra children of the same containers.
+  const peer = 'data-dsh-host-gap-peer';
+  const rowKey = 'data-chat-flow-key';
+  const peerGuard = ':where([' + rowKey + '], [' + peer + '])';
+  const containers = new Map();
+  const peers = new Set();
+  let peerParents = '', detailsParents = '';
+  function markPeer(element) {
+    const selector = element.hasAttribute(rowKey) ? detailsParents : peerParents;
+    const mark = Boolean(selector && element.getRootNode() === document && element.parentElement?.matches(selector));
+    element.toggleAttribute(peer, mark);
+    if (mark) peers.add(element);
+    else peers.delete(element);
+  }
+  function indexParents() {
+    const selectors = [...new Set(containers.values())];
+    const next = selectors.join(', ');
+    if (next === peerParents) return;
+    peerParents = next;
+    detailsParents = selectors.filter(s => s.endsWith('_details')).join(', ');
+    for (const child of peers) markPeer(child);
+    if (peerParents) for (const parent of document.querySelectorAll(peerParents)) {
+      for (const child of parent.children) markPeer(child);
+    }
+  }
+  function collectPeers(record) {
+    if (!peerParents) return;
+    const {target, attributeName} = record;
+    if (attributeName === rowKey) markPeer(target);
+    if (attributeName === 'class' || attributeName === 'data-slot') {
+      if (target.childElementCount) {
+        const matches = target.matches(peerParents);
+        for (const child of target.children) if (matches || child.hasAttribute(peer)) markPeer(child);
+      }
+    } else if (record.type === 'childList') {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        markPeer(node);
+        if (!node.childElementCount) continue;
+        if (node.matches(peerParents)) for (const child of node.children) markPeer(child);
+        for (const el of node.querySelectorAll(peerParents + ',[' + peer + ']')) {
+          if (el.hasAttribute(peer)) markPeer(el);
+          if (el.matches(peerParents)) for (const child of el.children) markPeer(child);
+        }
+      }
+    }
+  }
+  function narrowPeers(rule, original, plugin) {
+    if (!original.includes(' + ') && !original.includes(' ~ ')) return original;
+    if (plugin === '@deepseek-ai/dsh-client-ui-workspace' &&
+        /^\.[\w-]+_flatList > \* \+ \*, .*_groupSection > \* \+ \*$/.test(original)) {
+      return original.replaceAll(' > * + *', ' > :where(:not(:first-child))');
+    }
+    const details = /^(\.[\w-]+_details) > div \+ div$/.exec(original);
+    if (plugin === '@deepseek-ai/dsh-client-ui-user-questions' && details && rule.style.marginTop === '12px') {
+      containers.set(rule, details[1]);
+      const guard = ':where([' + peer + '])';
+      return original.replace('div + div', 'div' + guard + ' + div' + guard);
+    }
+    if (plugin !== '@deepseek-ai/dsh-client-ui-chat') return original;
+    const flow = original.match(/:is\(\.[\w-]+_column, \[data-slot="conversation\.chat\.flow"\]\)/);
+    const group = /^(\.[\w-]+_content) > :not\(\[hidden\]\):not\(:empty\) ~ :not\(\[hidden\]\):not\(:empty\)$/.exec(original);
+    if ((flow || group) && rule.cssText.includes('--dsh-chat-flow-gap')) {
+      const next = original.replace(/ ([+~>]) (?=:not\(\[hidden\]\))/g, ' $1 ' + peerGuard);
+      if (next !== original) containers.set(rule, flow?.[0] ?? group[1]);
+      return next;
+    }
+    return original;
+  }
   // A later user or steering sibling hides the earlier message's actions.
   // Markdown edits below a row cannot change this sibling relationship.
   const authored = ':is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])';
@@ -1173,6 +1272,7 @@ manager.install();
   }
   function release(rule, row) {
     if (rule.selectorText === row.selector) rule.selectorText = row.original;
+    if (containers.delete(rule)) indexParents();
     if (authoredRules.delete(rule) && !authoredRules.size) {
       for (const element of earlierRows) element.removeAttribute(earlier);
       earlierRows.clear();
@@ -1192,13 +1292,19 @@ manager.install();
   function localize(sheet) {
     const rules = sheet?.cssRules;
     if (!rules) return;
+    // Palette fallbacks are inserted immediately after their source.
+    const owner = sheet.ownerNode;
+    const plugin = (owner?.hasAttribute?.('data-dsh-color-mix-fallback') ?
+      owner.previousElementSibling : owner)?.dataset?.plugin;
     function visit(list) {
       for (const rule of list) {
         if (rule instanceof CSSGroupingRule) {visit(rule.cssRules); continue;}
         const original = rule.selectorText;
-        if (!original?.includes(':has(')) continue;
+        if (!original || localized.has(rule)) continue;
+        const narrowed = narrowPeers(rule, original, plugin);
+        if (narrowed === original && !original.includes(':has(')) continue;
         // :has(~ :is(...)) and the replacement each have specificity 0,1,0.
-        const siblingSelector = original.split(authored + ':has(~ ' + authored + ')')
+        const siblingSelector = narrowed.split(authored + ':has(~ ' + authored + ')')
           .join(authored + '[' + earlier + ']');
         let selector = siblingSelector;
         const owned = [];
@@ -1220,8 +1326,8 @@ manager.install();
         }
         if (selector !== original) {
           rule.selectorText = selector;
-          localized.set(rule, {original, selector, sheet, owned});
-          if (siblingSelector !== original) {
+          localized.set(rule, {original, selector: rule.selectorText, sheet, owned});
+          if (siblingSelector !== narrowed) {
             if (!authoredRules.size) {
               const parents = new Set(Array.from(document.querySelectorAll(authored), el => el.parentElement));
               for (const parent of parents) if (parent) updateSiblings(parent);
@@ -1239,6 +1345,7 @@ manager.install();
       }
     }
     visit(rules);
+    indexParents();
   }
   function localizeNode(node) {
     if (!(node instanceof Element) || !node.sheet) return;
@@ -1260,6 +1367,7 @@ manager.install();
     for (const record of records) {
       const {target, addedNodes, removedNodes, attributeName, oldValue} = record;
       const nodes = [...addedNodes, ...removedNodes].filter(node => node.nodeType === 1);
+      collectPeers(record);
       if (slotRules.size) collectRows(record, nodes, rows);
       if (authoredRules.size) collectSiblings(record, nodes, parents);
       for (const binding of bindings) {
@@ -1275,6 +1383,9 @@ manager.install();
       if (target.nodeType === 1) localizeNode(target);
       else if (target.parentElement?.tagName === 'STYLE') localizeNode(target.parentElement);
       for (const node of addedNodes) localizeNode(node);
+    }
+    if (peers.size && records.some(record => record.removedNodes.length)) {
+      for (const child of peers) if (child.getRootNode() !== document) markPeer(child);
     }
     for (const [rule, row] of localized) {
       const owner = row.sheet.ownerNode;
@@ -1292,7 +1403,7 @@ manager.install();
   function start() {
     for (const node of document.querySelectorAll('style,link[rel~="stylesheet"]')) localizeNode(node);
     changes.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
-      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll', 'data-slot', batch, 'data-chat-flow-kind']});
+      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll', 'data-slot', batch, 'data-chat-flow-kind', rowKey]});
     document.addEventListener('load', localizeLoaded, true);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});
@@ -1301,6 +1412,94 @@ manager.install();
     changes.disconnect();
     document.removeEventListener('load', localizeLoaded, true);
     for (const [rule, row] of localized) release(rule, row);
+  });
+  window.addEventListener('pageshow', event => {if (event.persisted) start();});
+})();
+
+// Pinned HoverCard previews live in a portal, outside the chat scrollport.
+// On Blink 108 a moving preview can take the next wheel tick from the file
+// row under a stationary mouse. Let the chat keep that gesture, without
+// intercepting any wheel events or changing scrolling inside the preview.
+(() => {
+  if (typeof document === 'undefined' || CSS.supports('anchor-name: --dsh-native')) return;
+  const paused = 'data-dsh-host-paused-preview';
+  const settled = 'data-dsh-host-closed-dock';
+  const panelSelector = '[data-sidebar-right-panel]';
+  const sheet = document.createElement('style');
+  sheet.textContent = `
+    [${paused}],
+    [data-sidebar-right-panel][aria-hidden="true"]:not([data-sidebar-right-open])[${settled}]
+      [data-dockkit-host="dock"] [data-changes-review] [data-review-view] {
+      display: none !important;
+    }`;
+  let release;
+  function wheel(event) {
+    if (!event.deltaY || event.ctrlKey || event.shiftKey) return;
+    const scroll = event.target.closest?.('[data-changed-files]')?.closest('[data-conversation-scroll]');
+    if (!scroll) return;
+    const card = document.querySelector('[data-changes-hover-preview]')?.parentElement;
+    if (!card || card.hasAttribute(paused)) return;
+    release?.();
+    const {clientX, clientY} = event;
+    // Wait for an actual scroll. At a boundary the anchor stays put.
+    function moved() {
+      if (!card.isConnected) {clear(); return;}
+      card.toggleAttribute(paused, true);
+      clearTimeout(timer);
+      timer = setTimeout(clear, 300);
+    }
+    function resume(next) {
+      if (next.clientX !== clientX || next.clientY !== clientY) clear();
+    }
+    scroll.addEventListener('scroll', moved, {passive: true});
+    document.addEventListener('pointermove', resume, true);
+    // The portal normally unmounts after the pointer leaves the anchor.
+    // Bound the lifetime for a short scroll that stays inside the same row.
+    function clear() {
+      clearTimeout(timer);
+      scroll.removeEventListener('scroll', moved);
+      document.removeEventListener('pointermove', resume, true);
+      card.removeAttribute(paused);
+      release = undefined;
+    }
+    let timer = setTimeout(clear, 300);
+    release = clear;
+  }
+
+  // In the software renderer a translated, visibility:hidden diff still
+  // participates in ScrollLayer and Paint on every chat scroll. Retire only
+  // the docked diff box after the slide, leaving floating panes and tab
+  // state alone. Removing aria-hidden restores the box before the next slide.
+  function syncDock(panel) {
+    panel.removeAttribute(settled);
+    if (panel.hasAttribute('data-sidebar-right-open')) return;
+    const dock = panel.querySelector('[data-dockkit-host="dock"]');
+    if (!dock) return;
+    const animations = dock.getAnimations().filter(a => a.transitionProperty === 'visibility');
+    const close = () => {
+      if (sheet.isConnected && panel.isConnected && !panel.hasAttribute('data-sidebar-right-open') &&
+          panel.contains(dock) && getComputedStyle(dock).visibility === 'hidden') panel.setAttribute(settled, '');
+    };
+    if (animations.length) Promise.allSettled(animations.map(a => a.finished)).then(close);
+    else close();
+  }
+  const docks = new MutationObserver(records => {
+    for (const {target} of records) if (target.matches(panelSelector)) syncDock(target);
+  });
+  function start() {
+    document.head.append(sheet);
+    document.addEventListener('wheel', wheel, {capture: true, passive: true});
+    for (const panel of document.querySelectorAll(panelSelector)) syncDock(panel);
+    docks.observe(document, {subtree: true, attributes: true, attributeFilter: ['data-sidebar-right-open']});
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});
+  else start();
+  window.addEventListener('pagehide', () => {
+    release?.();
+    docks.disconnect();
+    document.removeEventListener('wheel', wheel, true);
+    sheet.remove();
+    for (const panel of document.querySelectorAll('[' + settled + ']')) panel.removeAttribute(settled);
   });
   window.addEventListener('pageshow', event => {if (event.persisted) start();});
 })();

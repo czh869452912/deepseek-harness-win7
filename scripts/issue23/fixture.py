@@ -1,4 +1,4 @@
-"""Synthetic turn 142 through the canonical Web or Desktop Host (isolated tests only)."""
+"""Synthetic turns through the canonical Web or Desktop Host (isolated tests only)."""
 
 import asyncio
 import json
@@ -11,6 +11,7 @@ from pathlib import Path
 if not __package__:
     # Both Web and Electron start this file in a separate Python process.
     base = Path(__file__).resolve().parent
+    sys.path.insert(0, str(base))
     if base.name == "issue23" and base.parent.name == "scripts":
         sys.path.insert(0, str(base.parent.parent))
 
@@ -19,9 +20,10 @@ from dsh.boot.profile_boot import run_profile
 
 
 class Replay:
-    def __init__(self, ctx, out):
+    def __init__(self, ctx, out, mixed=None):
         self.ctx = ctx
         self.out = out
+        self.mixed = mixed
 
     async def list_models(self, provider):
         return [{"provider": provider, "id": "paced", "name": "Paced Replay"}]
@@ -31,12 +33,13 @@ class Replay:
             "provider": provider,
             "id": model,
             "name": "Paced Replay",
-            "contextWindow": 64000,
+            "contextWindow": 1500000 if self.mixed else 64000,
             "maxOutputTokens": 4096,
         }
 
     async def prepare_call(self, provider, model, signal):
-        return {"model": await self.resolve_model(provider, model), "stream": self.stream}
+        return {"model": await self.resolve_model(provider, model),
+                "stream": self.mixed.stream if self.mixed else self.stream}
 
     async def stream(self, request):
         if (self.out / "overlays").exists():
@@ -185,7 +188,19 @@ def history(ctx, sid, interactions=False):
 async def seed(ctx, out):
     workspace = out / "workspace"
     workspace.mkdir()
-    ctx.llm.register_adapter(["replay-fixture"], Replay(ctx, out))
+    mixed = None
+    turns = 141
+    if (out / "scroll-mode").exists():
+        if __package__:
+            from .mixed import MixedTurn, TURNS, history as mixed_history
+        else:
+            from mixed import MixedTurn, TURNS, history as mixed_history
+        turns = TURNS
+        mixed = MixedTurn(out)
+        # Keep change recording inside the fresh fixture, even in a checkout.
+        os.environ["GIT_CEILING_DIRECTORIES"] = str(workspace.parent.resolve())
+        (workspace / "report.md").write_text("# Sample report\n\n" + "Test content.\n" * 80, encoding="utf-8")
+    ctx.llm.register_adapter(["replay-fixture"], Replay(ctx, out, mixed))
     await ctx.agentDefaultModel.save_selection({"provider": "replay-fixture", "model": "paced"})
     await ctx.workspaceController.create({"path": str(workspace)})
     project = ctx.workspaces.list()[0]
@@ -198,7 +213,7 @@ async def seed(ctx, out):
             "agentOptions": api.agent_options(),
             "meta": {"cwd": str(workspace), "agentPreset": composition["agentPreset"]},
             "setup": composition["setup"],
-            "seed": history(ctx, sid, (out / "interactions").exists()),
+            "seed": mixed_history(ctx, sid) if mixed else history(ctx, sid, (out / "interactions").exists()),
             "inheritedEventCount": 0,
         }
     )
@@ -210,9 +225,12 @@ async def seed(ctx, out):
     await ctx.sessionController.rename({"sessionId": "audit-second", "title": "Second session"})
     agent = ctx.agents.get(sid)
     state = [agent.phase["lastTurn"], ctx.agents.turnBoundaryOf(agent.session)["lastTurn"]]
-    if agent.phase["kind"] != "idle" or state != [141, 141]:
+    if agent.phase["kind"] != "idle" or state != [turns, turns]:
         raise RuntimeError("Unexpected agent and session boundaries {!r}".format(state))
     (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    if mixed:
+        task = asyncio.create_task(mixed.run(agent))
+        ctx.effect(lambda: task.cancel)
     if (out / "overlays").exists():
         task = asyncio.create_task(exercise_overlays(ctx, out))
         ctx.effect(lambda: task.cancel)

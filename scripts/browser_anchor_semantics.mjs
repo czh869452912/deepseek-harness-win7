@@ -5,6 +5,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {browserCompatibilityInput} from './browser_compat_input.mjs';
 import {checkOverlayPalette,checkMixedPanels,checkPinnedPanels} from './browser_overlay_semantics.mjs';
+import {checkScrollSurfaces} from './browser_scroll_semantics.mjs';
 const [source,out,legacyExecutable,modernExecutable]=process.argv.slice(2),root=process.cwd();
 assert.ok(source&&out,'Explicit Source and fresh output directory required');
 await fs.mkdir(out,{recursive:false});
@@ -50,6 +51,7 @@ try{
   result.version=browser.version();
   await checkOverlayPalette(browser,input.script,result.rows);
   await checkMixedPanels(browser,input.script,result.rows);
+  await checkScrollSurfaces(browser,input.script,result.rows);
   await page.evaluate(()=>{
     const style=document.querySelector('button').style;
     style.setProperty('anchor-name','--first','important');
@@ -495,6 +497,28 @@ try{
   assert.deepEqual(await elevationValues(),beforeElevation);
   await elevation.evaluate(()=>document.body.dataset.dsDarkTheme='');
   assert.deepEqual(await elevationValues(),darkElevation);
+  assert.deepEqual(await elevation.evaluate(async()=>{
+    const attribute='data-dsh-host-elevation-inline';
+    const override=document.querySelector('#override');
+    const child=override.firstElementChild;
+    const colors=()=>[override.hasAttribute(attribute),getComputedStyle(child).getPropertyValue('--dsw-elevation-stroke').trim()];
+    const samples=[colors()];
+    override.style.cssText='top:15px';
+    await Promise.resolve();
+    samples.push(colors());
+    override.style.setProperty('--dsw-elevation-stroke','0 0 0 0.5px purple');
+    await Promise.resolve();
+    samples.push(colors());
+    const clone=override.cloneNode(true);
+    clone.id='temporary';
+    clone.removeAttribute(attribute);
+    document.body.append(clone);
+    await Promise.resolve();
+    const added=clone.hasAttribute(attribute);
+    clone.remove();
+    await Promise.resolve();
+    return [samples,added,clone.hasAttribute(attribute)];
+  }),[[[true,'0 0 0 0.5px red'],[false,'0 0 0 0.5px red'],[true,'0 0 0 0.5px red']],true,false]);
   await elevation.evaluate(()=>{
     const plugin=document.createElement('style');plugin.id='plugin-elevation';
     plugin.textContent='#local {--dsw-elevation-stroke:0 0 0 0.5px orange}';document.head.append(plugin);
@@ -507,6 +531,7 @@ try{
   await elevation.waitForFunction(()=>document.querySelector('#elevation').sheet.cssRules[1].selectorText.includes(':where('));
   assert.deepEqual(await elevationValues(),darkElevation);
   await elevation.evaluate(()=>window[Symbol.for('deepseek-win7.host.color-mix')].dispose());
+  assert.equal(await elevation.locator('[data-dsh-host-elevation-inline]').count(),0);
   assert.equal(await elevation.locator('#elevation').evaluate(node=>node.sheet.cssRules[1].selectorText),'body, body *');
   await elevation.close();
   result.rows.push({name:'elevation-preserves-theme-pseudo-inline-and-plugin-overrides'});

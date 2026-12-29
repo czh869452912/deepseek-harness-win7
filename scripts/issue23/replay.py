@@ -1,4 +1,4 @@
-"""Run a controlled stream, interaction or overlay replay from a checkout or isolated x64 runtime."""
+"""Run controlled stream, interaction, overlay or scroll replays in a checkout or isolated x64 runtime."""
 
 import argparse
 import base64
@@ -149,6 +149,8 @@ def run(args):
         (data / "interactions").touch()
     if args.overlays:
         (data / "overlays").touch()
+    if args.scroll:
+        (data / "scroll-mode").write_text(args.scroll, encoding="utf-8")
     result = {
         "mode": mode,
         "page": args.page,
@@ -330,7 +332,7 @@ def run(args):
         wait(lambda: ev("document.querySelector('#root')?.inert===false"))
         click("Audit session")
         try:
-            wait(lambda: ev("document.body.innerText.includes('Audit assistant reply')"), 15)
+            wait(lambda: ev("document.body.innerText.includes('Audit assistant reply')"), 60 if args.scroll else 15)
         except TimeoutError:
             result["page_body"] = ev("document.body.innerText.slice(0,1400)")
             raise
@@ -352,7 +354,7 @@ def run(args):
         ev(
             "window.benchErrors=0;addEventListener('error',()=>window.benchErrors++);addEventListener('unhandledrejection',()=>window.benchErrors++)"
         )
-        if args.page == "full":
+        if args.page == "full" and not args.scroll:
             result["pages"] = []
             for _ in range(7):
                 n = ev("document.querySelectorAll('[data-chat-flow-key]').length")
@@ -475,6 +477,13 @@ def run(args):
 
         time.sleep(0.6)
         result["start"] = snap()
+        if args.scroll:
+            if __package__:
+                from .scroll import exercise
+            else:
+                from scroll import exercise
+            exercise(args.scroll, ev, call, wait, metric, snap, shot, result, data)
+            return
         if args.overlays:
             if __package__:
                 from .overlays import exercise
@@ -564,14 +573,16 @@ def parse_args(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--interactions", action="store_true", help="Check controls instead of timing a stream")
     modes.add_argument("--overlays", action="store_true", help="Exercise subagent and job panels instead of timing a stream")
-    parser.add_argument("--offscreen", action="store_true", help="Run the overlay probe headlessly on a development host")
+    modes.add_argument("--scroll", choices=["review", "large", "live"],
+                       help="Replay a mixed history, then review edited files or scroll during tool calls")
+    parser.add_argument("--offscreen", action="store_true", help="Run an overlay or scroll probe headlessly on a development host")
     parser.add_argument(
         "--isolated-vm",
         action="store_true",
         help="Allow unsandboxed Chromium only in a disposable offline guest",
     )
     args = parser.parse_args(argv)
-    if args.offscreen and not args.overlays:
+    if args.offscreen and not (args.overlays or args.scroll):
         parser.error("Offscreen samples must stay out of the interactive stream benchmark")
     if args.mode != "web" and args.browser:
         parser.error("Only Web accepts --browser")

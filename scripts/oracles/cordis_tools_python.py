@@ -67,7 +67,9 @@ async def observe(spec):
             if spec.get('abort'):
                 controller.abort(ValueError('stop reference'))
             return copy.deepcopy(spec['decision'])
-        decision = await hooks['agent/pre-step'](dict(agent=NS(id='owner'), messages=spec['messages'], signal=controller.signal), next_fn)
+        # The pinned historical callback uses the v3 plugin source wrapper.
+        agent = NS(id='owner', session=NS(format_version=3))
+        decision = await hooks['agent/pre-step'](dict(agent=agent, messages=spec['messages'], signal=controller.signal), next_fn)
         result = {key: value for key, value in decision.items() if key != 'messages'}
         if 'messages' in decision:
             result['messages'] = []

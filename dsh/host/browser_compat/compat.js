@@ -321,7 +321,6 @@ function indexPaletteScopes(tokens, externalScopes, inventory) {
     if (/[\\]|\b(?:attr|env)\(/i.test(value)) cacheable = false;
     for (const match of value.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) dependencies.add(match[1]);
   }
-  for (const token of dependencies) sources.add(`[style*="${token}"]`);
   const selectors = new Set();
   if (!readable) return null;
   const definesColor = key => dependencies.has(key);
@@ -359,7 +358,9 @@ function indexPaletteScopes(tokens, externalScopes, inventory) {
   for (const selector of selectors) {
     for (const match of selector.matchAll(/\[([\w-]+)/g)) attributes.add(match[1]);
   }
-  return {dependencies, selector: [...sources].join(', '), selectors: [...selectors],
+  const scopeSelector = [...sources].join(', ');
+  for (const token of dependencies) sources.add(`[style*="${token}"]`);
+  return {dependencies, selector: [...sources].join(', '), scopeSelector, selectors: [...selectors],
     cacheable, local, interactive, focus, attributes};
 }
 
@@ -947,6 +948,21 @@ function installColorMix() {
     if (event.target.closest?.(menuSurfaces + ',' + menuTriggers)) scheduleMenuRefresh();
     else schedule();
   }
+  // Shiki emits thousands of color:var(--shiki-...) spans per large diff.
+  // A reference cannot rebind a token. Keep escapes and comments on the
+  // conservative path, including comments between a name and its colon.
+  function mayDeclare(element) {
+    const text = element.getAttribute('style');
+    return text && /(?:^|[;}])\s*--|\\|\/\*/.test(text);
+  }
+  function containsScope(node) {
+    if (!node.childElementCount) return false;
+    if (node.querySelector(scopeIndex.scopeSelector)) return true;
+    for (const child of node.querySelectorAll('[style*="--"]')) {
+      if (mayDeclare(child) && child.matches(scopeIndex.selector)) return true;
+    }
+    return false;
+  }
   function touchesPalette(record) {
     if (!expressions.size) return false;
     if (!paletteState || !scopeIndex?.local || unmeasured) return true;
@@ -956,7 +972,7 @@ function installColorMix() {
       if (record.attributeName === 'style' && !scopeIndex.attributes.has('style')) return false;
       if (!node.childElementCount) return false;
       for (const element of paletteState.keys()) if (node.contains(element)) return true;
-      return !!node.querySelector(scopeIndex.selector);
+      return containsScope(node);
     }
     if (record.type !== 'childList') return false;
     for (const node of record.removedNodes) {
@@ -965,27 +981,31 @@ function installColorMix() {
     }
     for (const node of record.addedNodes) {
       if (node.nodeType === Node.ELEMENT_NODE &&
-          (node.matches(scopeIndex.selector) || node.querySelector(scopeIndex.selector))) return true;
+          (node.matches(scopeIndex.selector) || containsScope(node))) return true;
     }
     return false;
   }
   // Recheck the static proof if an inline declaration changes the cascade.
   // Track removal as well so an unloaded plugin can return to native CSS.
+  function declaresThemeKey(element) {
+    if (!mayDeclare(element)) return false;
+    for (const key of element.style ?? []) if (themeKeys.has(key)) return true;
+    return false;
+  }
   function changesTheme(record) {
     if (record.type === 'attributes' && record.attributeName === 'style') {
       const previous = record.oldValue ?? '', next = record.target.getAttribute('style') ?? '';
       if (previous === next || written.get(record.target) === next) return false;
       if (!previous.includes('--') && !next.includes('--') && !previous.includes('\\') && !next.includes('\\')) return false;
-      if (previous.includes('\\') || next.includes('\\')) return true;
+      if (previous.includes('\\') || next.includes('\\') || previous.includes('/*') || next.includes('/*')) return true;
       return (previous + ';' + next).match(/--[\w-]+(?=\s*:)/g)?.some(key => themeKeys.has(key));
     }
     if (record.type !== 'childList') return false;
     const selector = '[style*="--"],' + escapedInlineDeclarations;
     for (const node of [...record.addedNodes, ...record.removedNodes]) {
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
-      const changed = el => Array.from(el.style ?? []).some(key => themeKeys.has(key));
-      if (changed(node)) return true;
-      for (const el of node.querySelectorAll(selector)) if (changed(el)) return true;
+      if (declaresThemeKey(node)) return true;
+      for (const el of node.querySelectorAll(selector)) if (declaresThemeKey(el)) return true;
     }
     return false;
   }
@@ -1109,6 +1129,7 @@ manager.install();
   // rules loaded later by plugins. Drop their ownership with the stylesheet.
   const localized = new Map();
   const bindings = new Set();
+  let bindingSelector = '';
   // Blink 108 invalidates sibling rows on every Markdown insertion under
   // :has(). These three predicates depend only on the first two child levels.
   const slot = '[data-slot="conversation.chat.node"]';
@@ -1355,6 +1376,7 @@ manager.install();
     for (const binding of row.owned) {
       for (const element of binding.marked) element.removeAttribute(binding.attribute);
       bindings.delete(binding);
+      bindingSelector = '';
     }
     localized.delete(rule);
   }
@@ -1409,7 +1431,7 @@ manager.install();
             }
             slotRules.add(rule);
           }
-          for (const binding of owned) {bindings.add(binding); sync(binding);}
+          for (const binding of owned) {bindings.add(binding); bindingSelector = ''; sync(binding);}
         }
       }
     }
@@ -1425,8 +1447,23 @@ manager.install();
   function localizeLoaded(event) {
     if (event.target instanceof HTMLLinkElement) localizeNode(event.target);
   }
-  function affects(node, {target, source}) {
-    return node.matches(target) || node.matches(source) || node.querySelector(target) || node.querySelector(source);
+  // Source and fallback sheets can each have several rules watching the
+  // same elements. Search each changed subtree once, even on removal.
+  function collectBindings(nodes, dirty) {
+    if (!bindingSelector) {
+      const selectors = new Set();
+      for (const {target, source} of bindings) {selectors.add(target); selectors.add(source);}
+      bindingSelector = [...selectors].join(',');
+    }
+    function match(element) {
+      for (const binding of bindings) {
+        if (element.matches(binding.target) || element.matches(binding.source)) dirty.add(binding);
+      }
+    }
+    for (const node of nodes) {
+      if (node.matches(bindingSelector)) match(node);
+      if (node.childElementCount) for (const element of node.querySelectorAll(bindingSelector)) match(element);
+    }
   }
   const changes = new MutationObserver(records => {
     const dirty = new Set();
@@ -1438,15 +1475,16 @@ manager.install();
       collectPeers(record, gapParents);
       if (slotRules.size) collectRows(record, nodes, rows);
       if (authoredRules.size) collectSiblings(record, nodes, parents);
-      for (const binding of bindings) {
+      if (nodes.length && bindings.size) collectBindings(nodes, dirty);
+      if (attributeName) for (const binding of bindings) {
         if (attributeName === 'class') {
           // Only a class named by this predicate can change its membership.
           const name = (binding.target + binding.source).match(/\.([\w-]+)/)?.[1];
           if (name && target.classList.contains(name) !== (oldValue ?? '').split(/\s+/).includes(name)) dirty.add(binding);
-        } else if (attributeName) {
+        } else {
           const key = '[' + attributeName + ']';
           if (binding.target === key || binding.source.includes(key)) dirty.add(binding);
-        } else if (nodes.some(node => affects(node, binding))) dirty.add(binding);
+        }
       }
       if (target.nodeType === 1) localizeNode(target);
       else if (target.parentElement?.tagName === 'STYLE') localizeNode(target.parentElement);

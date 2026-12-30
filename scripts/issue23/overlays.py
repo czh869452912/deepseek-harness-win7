@@ -18,6 +18,16 @@ def check_snapshot(state, baseline, panel_open):
         raise RuntimeError("Known panels triggered document-wide anchor discovery")
 
 
+def caption_matches(state):
+    """CDP clicks bypass the native caption, so validate its exclusion map too."""
+    def excluded(x, y):
+        return any(left <= x < right and top <= y < bottom for left, top, right, bottom in state["holes"])
+
+    return (state["active"] and state["height"] == 40 and state["width"] == state["viewport"]
+            and not excluded(90, 20) and bool(state["buttons"])
+            and all(excluded(x, y) for x, y in state["buttons"]))
+
+
 def exercise(ev, call, esc, metric, snap, shot, result, data):
     trigger = {
         "subagents": "document.querySelector('[data-subagent-count]')?.closest('button')",
@@ -129,6 +139,33 @@ def exercise(ev, call, esc, metric, snap, shot, result, data):
     wait_for(lambda: ev(" && ".join("!" + el + "?.querySelector('[data-state=ongoing]')"
                                     for el in trigger.values())), "indicator cleanup")
     measure("completed")
+
+    def caption(label):
+        def ready():
+            state = ev("""(()=>{
+              const f=document.querySelector('#dsh-caption-regions'), body=f?.contentDocument?.body;
+              const buttons=[];
+              for(const button of document.querySelectorAll('button')){
+                const r=button.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+                if(y>0 && y<40 && button.contains(document.elementFromPoint(x,y)))buttons.push([x,y]);
+              }
+              return {active:body?.style.webkitAppRegion==='drag' && getComputedStyle(f).pointerEvents==='none',
+                width:f?.clientWidth,height:f?.clientHeight,viewport:innerWidth,buttons,
+                holes:Array.from(body?.children??[],el=>{const r=el.getBoundingClientRect();
+                  return [r.left,r.top,r.right,r.bottom]})}})()""")
+            result.setdefault("caption", {})[label] = state
+            return caption_matches(state)
+
+        wait_for(ready, "native caption exclusions " + label, 4)
+
+    if result["mode"] == "desktop" and ev("navigator.windowControlsOverlay?.visible && /Chrome\\/108\\./.test(navigator.userAgent)"):
+        caption("wide")
+        toggle = "document.querySelector('[data-sidebar-toggle]')"
+        for label, collapsed in (("collapsed", True), ("expanded", False)):
+            click(button_center(toggle))
+            wait_for(lambda: ev("!!document.querySelector('[data-sidebar-collapsed]')") == collapsed, label)
+            wait_for(lambda: not ev("!!document.querySelector('[data-animating]')"), "sidebar animation")
+            caption(label)
     # Win7 with the stock shell displays a first-run upgrade notice. Leave it
     # visible throughout the measurement and exercise its actual close button.
     notice = "document.getElementById('dsh-win7-environment-notice')"
@@ -138,6 +175,8 @@ def exercise(ev, call, esc, metric, snap, shot, result, data):
             if width == 520:
                 call("Emulation.setDeviceMetricsOverride", width=width, height=600, deviceScaleFactor=1, mobile=False)
                 wait_for(lambda: ev("innerWidth === 520"), "narrow desktop")
+                if "caption" in result:
+                    caption("narrow")
             box = ev(notice + ".getBoundingClientRect().toJSON()")
             result["notice"].append(box)
             if not (0 <= box["top"] < box["bottom"] <= 40 and 84 <= box["left"] < box["right"] <= width - 150):
@@ -148,3 +187,8 @@ def exercise(ev, call, esc, metric, snap, shot, result, data):
         click(close)
         wait_for(lambda: ev("!" + notice + " && localStorage.getItem('dsh-win7-environment-dismissed')==='1'"),
                  "dismiss environment notice")
+        if "caption" in result:
+            caption("dismissed")
+            if close and any(l <= close["x"] < r and t <= close["y"] < b
+                             for l, t, r, b in result["caption"]["dismissed"]["holes"]):
+                raise RuntimeError("Dismissed notice still excludes window dragging")

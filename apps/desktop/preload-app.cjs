@@ -86,9 +86,100 @@ if (location.protocol==='dsh-app:' && location.host==='app' && process.isMainFra
     else delete root.dataset.fullscreen;
   });
 }
+// In Blink 108 even a single app-region makes scrolling collect annotated
+// regions through the document's whole layout tree. Keep the native caption
+// hit map in its own scriptless document. The visible bar and notice stay in
+// the app, with the original CSS as fallback on other runtimes.
+function installCaption(root) {
+  if (process.platform!=='win32'||process.versions.chrome?.split('.')[0]!=='108'||
+      !navigator.windowControlsOverlay) return;
+  const frame=document.createElement('iframe');
+  frame.id='dsh-caption-regions';
+  frame.tabIndex=-1;
+  frame.setAttribute('aria-hidden','true');
+  frame.setAttribute('sandbox','allow-same-origin');
+  frame.style.cssText='position:fixed;top:0;left:0;width:100%;height:var(--dsh-windows-titlebar-height);border:0;pointer-events:none';
+  document.body.append(frame);
+  const caption=frame.contentDocument?.body;
+  if (!caption) {frame.remove();return;}
+  caption.style.cssText='margin:0;height:100vh;overflow:hidden';
+  // Each document publishes a complete map. A no-drag in the parent can
+  // overwrite the child's drag strip even if the button itself never moves.
+  const controls='[data-sidebar-toggle], [data-shell-leading], button[class$="_newSession"]';
+  const style=document.createElement('style');
+  style.textContent=`
+    [data-windows-titlebar] #root [class$="_frame"][style*="grid-template-columns"]::before,
+    ${controls}, [data-copy-version], webview[data-sidebar-browser-frame],
+    [class$="_onboardingOverlay"] :is([data-window-drag], [class$="_card"]),
+    #dsh-win7-environment-notice {
+      -webkit-app-region: initial !important;
+    }`;
+  document.head.append(style);
+  let notice,buttons=[];
+  const sync=()=>{
+    const visible=root.hasAttribute('data-windows-titlebar')&&!root.hasAttribute('data-fullscreen');
+    caption.style.webkitAppRegion=visible?'drag':'initial';
+    buttons=Array.from(document.querySelectorAll(controls));
+    const rects=[];
+    if (visible) {
+      const height=frame.clientHeight;
+      for (const el of notice?[...buttons,notice]:buttons) {
+        const rect=el.getBoundingClientRect();
+        if (rect.width&&rect.height&&rect.top<height&&rect.bottom>0) rects.push(rect);
+      }
+    }
+    while (caption.childElementCount>rects.length) caption.lastChild.remove();
+    rects.forEach(({left,top,width,height},i)=>{
+      const hole=caption.children[i]??caption.appendChild(caption.ownerDocument.createElement('div'));
+      hole.style.cssText=`position:absolute;-webkit-app-region:no-drag;left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
+    });
+  };
+  const resize=new ResizeObserver(sync);
+  resize.observe(frame);
+  // The layout can appear after onboarding and can be replaced on reload.
+  // Coalesce the commit that installs its controls before reading geometry.
+  let scheduled;
+  function schedule() {
+    if (scheduled===undefined) scheduled=requestAnimationFrame(()=>{
+      scheduled=undefined;
+      sync();
+    });
+  }
+  const states=new MutationObserver(records=>{
+    if (records.some(r=>r.type==='attributes')||buttons.some(el=>!el.isConnected)||
+        !buttons.length) schedule();
+  });
+  states.observe(root,{subtree:true,childList:true,attributeFilter:[
+    'data-windows-titlebar','data-fullscreen','data-sidebar-collapsed','data-sidebar-drawer','data-animating'
+  ]});
+  // A transformed ancestor can temporarily rebase fixed sidebar buttons
+  // without resizing them, including during responsive auto-collapse.
+  const settled=event=>{if (buttons.some(el=>event.target.contains(el))) schedule();};
+  document.addEventListener('animationend',settled,true);
+  document.addEventListener('animationcancel',settled,true);
+  navigator.windowControlsOverlay.addEventListener('geometrychange',schedule);
+  window.addEventListener('pagehide',()=>{
+    cancelAnimationFrame(scheduled);
+    document.removeEventListener('animationend',settled,true);
+    document.removeEventListener('animationcancel',settled,true);
+    navigator.windowControlsOverlay.removeEventListener('geometrychange',schedule);
+    states.disconnect();
+    resize.disconnect();
+    frame.remove();
+    style.remove();
+  },{once:true});
+  return element=>{
+    if (!frame.isConnected) return;
+    if (notice) resize.unobserve(notice);
+    notice=element;
+    if (notice) resize.observe(notice);
+    sync();
+  };
+}
 window.addEventListener('DOMContentLoaded',async()=>{
   if(location.protocol!=='dsh-app:'||location.hostname!=='app'||window.top!==window)return;
   const root=document.documentElement;
+  const captionNotice=installCaption(root);
   const syncOverlay=()=>{
     if (navigator.windowControlsOverlay.visible) root.dataset.windowsTitlebar='';
     else delete root.dataset.windowsTitlebar;
@@ -142,7 +233,8 @@ window.addEventListener('DOMContentLoaded',async()=>{
     const guide=document.createElement('button');guide.textContent=chinese?'PowerShell 5.1 离线升级指南':'PowerShell 5.1 setup guide';guide.type='button';
     guide.addEventListener('click',()=>{ipcRenderer.invoke('dsh-desktop:setup-guide').catch(()=>{});});
     const close=document.createElement('button');close.textContent='×';close.type='button';close.setAttribute('aria-label',chinese?'关闭环境提示':'Dismiss environment notice');
-    close.addEventListener('click',()=>{localStorage.setItem('dsh-win7-environment-dismissed','1');notice.remove();});
+    close.addEventListener('click',()=>{localStorage.setItem('dsh-win7-environment-dismissed','1');notice.remove();captionNotice?.(null);});
     notice.append(style,text,guide,close);document.body.append(notice);
+    captionNotice?.(notice);
   }catch(error){console.error('Desktop environment notice:',error);}
 },{once:true});

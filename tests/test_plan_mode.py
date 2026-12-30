@@ -1,4 +1,5 @@
 import pytest
+import pytest_asyncio
 from dsh.cordis.context import Context
 from dsh.core.session import SessionStore
 from dsh.core.tools import ToolsService
@@ -17,8 +18,8 @@ from dsh.plan.plan_mode import (
 from dsh.core.agent import Agent, AgentPlugin
 
 
-@pytest.fixture
-def plan_ctx():
+@pytest_asyncio.fixture
+async def plan_ctx():
     ctx = Context()
     SystemPrompt(ctx)
     tools = ToolsService(ctx)
@@ -33,9 +34,12 @@ def plan_ctx():
     UserQuestionsPlugin().apply(ctx)
     ctx.on('user-questions/request', lambda request, next_fn=None: {
         'answers': [{'id': question['id'], 'selected': [APPROVE_LABEL]} for question in request['questions']]})
-    ctx.plugin(ToolAskUserPlugin)
-    ctx.plugin(PlanModePlugin, config={"section": DEFAULT_PLAN_GUIDANCE})
-    return ctx
+    try:
+        await ctx.plugin(ToolAskUserPlugin)
+        await ctx.plugin(PlanModePlugin, config={"section": DEFAULT_PLAN_GUIDANCE})
+        yield ctx
+    finally:
+        await ctx.fiber.dispose()
 
 
 def test_fold_plan_mode(plan_ctx):

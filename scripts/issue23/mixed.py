@@ -13,6 +13,12 @@ STEPS = 64
 REVIEW_FILES = {"review": 6, "large": 1}
 LIVE_CALLS = 90
 LIVE_STEPS = (16, 45, 80)
+FOLLOWUP_MODES = ("combined", "control")
+
+
+def first_turn(mode):
+    # These replays differ only in how the driver uses the same edited file.
+    return "large" if mode in FOLLOWUP_MODES or mode == "workspace" else mode
 
 
 def historical_call(index):
@@ -79,8 +85,8 @@ class MixedTurn:
     def __init__(self, out):
         self.out = out
         mode = (out / "scroll-mode").read_text(encoding="utf-8")
-        self.combined = mode == "combined"
-        self.set_mode("large" if self.combined else mode)
+        self.combined = mode in FOLLOWUP_MODES
+        self.set_mode(first_turn(mode))
 
     def set_mode(self, mode):
         self.mode = mode

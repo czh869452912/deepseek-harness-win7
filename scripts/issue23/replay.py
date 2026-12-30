@@ -573,8 +573,9 @@ def parse_args(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--interactions", action="store_true", help="Check controls instead of timing a stream")
     modes.add_argument("--overlays", action="store_true", help="Exercise subagent and job panels instead of timing a stream")
-    modes.add_argument("--scroll", choices=["review", "large", "live", "combined"],
-                       help="Replay edited files, running tools, or both (combined) after a mixed history")
+    modes.add_argument("--scroll", choices=["review", "large", "live", "combined", "control", "workspace"],
+                       help="Replay file previews, live tools, both (combined), the same turns without opening "
+                            "the dock (control), or Files, Code, Terminal and Review (workspace)")
     parser.add_argument("--offscreen", action="store_true", help="Run an overlay or scroll probe headlessly on a development host")
     parser.add_argument(
         "--isolated-vm",

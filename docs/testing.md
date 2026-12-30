@@ -97,6 +97,27 @@ FS公共值配对的物理夹具由 `scripts/fs_fixture_workspace.py` 分配到�
 
 原始 JSON/Host 输出、解压副本、正式 ZIP、写入中的证据 JSON 与 Git LFS 缓存会同时占空间。前检按实际观测峰值准备余量，不能只计算最终 ZIP 大小；前检不足就暂停写入，不重复耗尽磁盘。NTFS 压缩只能减少物理占用，所有普通读取字节与 SHA 必须保持。退休已封存原始观察的散装重复副本时，须先核对正式归档身份、成员完整性、逐项尺寸/SHA并记录 archive/member；失败/截断字节和原退出码在归档中原样保留。独立有限合同可复用同候选、同输入、同包的已完成独立子进程原始证据，缺失旅程单独补验；原外层失败仍是失败，不能拼成新的完整通过。台账应用采用可靠空间前检；失败准备记录只有在未引用且可逐字节重建时才能回退，原失败文件/日志和已完成审查继续保留。
 
+## Win7 会话滚动与标题栏回归
+
+[#28](https://github.com/czh869452912/deepseek-harness-win7/issues/28) 使用[离线回放](../scripts/issue23/replay.py)。在仓库根目录用项目 Python 3.8.10 和匹配的 Electron 22 运行。每次指定未使用的输出目录，串行比较相同窗口、相同渲染方式的结果。
+
+```powershell
+$electron = 'D:\Tools\electron-22\electron.exe'  # 改为本机路径
+$run = '.goose/out/scroll-' + [Guid]::NewGuid().ToString('N')
+.venv\Scripts\python.exe -B scripts/issue23/replay.py desktop $run --electron $electron --page full --scroll workspace
+```
+
+滚动场景使用 5 轮、每轮 64 步混合历史。可按变更范围替换命令末尾的场景。
+
+| 场景 | 关注点 |
+| --- | --- |
+| `--scroll workspace` | 文件树关闭后连续两段滚动、关闭自动换行的源码、终端、差异视图及重开后的横纵位置 |
+| `--scroll large` 或 `--scroll review` | 1,400 行单文件或多文件列表。分别在预览弹出前、弹出后和框内滚动 |
+| `--scroll control` 和 `--scroll combined` | 两组先写同一个文件，再跑 90 次读取。前者保持右栏关闭，后者在第 16、45、80 步分别采集打开前、展开时、关闭后，结束后两组各再采两段 |
+| `--overlays` | 用独立的 141 轮夹具检查子智能体和后台任务、标题栏按钮及 Win7 环境提示。浏览器调试协议的点击绕过原生命中测试，改动标题栏后还要用系统鼠标核对拖动、双击、折叠侧栏及关闭提示 |
+
+先核对 `result.json` 的滚轮接收区域、实际位移、预览挂载及恢复位置。再看每段 `metrics.Timestamp`、`p95`、`worst` 和 `TaskDuration / Timestamp`。该比值是渲染主线程忙碌比例。时长明显拉长时保留原记录并排查系统负载。用 `--offscreen` 做开发机验证时单独记录，不能据此推断 Win7 可见窗口的耗时。按上面的清理规则移除回放生成的副本和工作区。
+
 ## Desktop 安装与真实服务的独立检查
 
 `scripts/verify_desktop_lifecycle.py --plan <json> --node <pinned-node> --output <fresh-directory>` 消费实际 Standard/AIO 安装器；plan 的 `lanes` 每项包含 `id`、绝对 `installer` 路径和可选的绝对 `previous` 安装器路径。观察器发起一次 UAC，在隔离安装目录执行管理员安装/覆盖升级、发布失败回滚、普通用户 GUI fresh/cold 和卸载。原机器注册表及开始菜单快捷方式先备份，最终恢复；不把真实用户历史传给安装器。历史专用测试目录清理必须显式列入 `cleanupRoots`，只清理已核验清单和空目录，遇到未知文件保留并报错。

@@ -11,7 +11,7 @@ import pytest
 
 from scripts.issue23.fixture import exercise_overlays, history
 from scripts.issue23.mixed import LIVE_CALLS, TURNS, MixedTurn, history as mixed_history
-from scripts.issue23.overlays import check_snapshot
+from scripts.issue23.overlays import caption_matches, check_snapshot
 from scripts.issue23.replay import parse_args
 from scripts.issue23.report import stats, summarize, validate
 from scripts.issue23.scroll import check_scroll
@@ -53,9 +53,20 @@ def test_scroll_history_uses_mixed_steps_and_paired_calls():
     assert all(r["message"]["source"] == dict(kind="tool", callId=r["toolCallId"]) for r in rows("tool/result"))
 
 
+def test_workspace_scroll_uses_the_large_python_edit_once(tmp_path):
+    (tmp_path / "scroll-mode").write_text("workspace", encoding="utf-8")
+    fixture = MixedTurn(tmp_path)
+    assert not fixture.combined and fixture.count == 1
+    fixture.step = 1
+    name, args = fixture.tool()
+    assert name == "write" and args["file_path"] == "audit_1.py"
+    assert len(args["content"].splitlines()) == 1400
+
+
 @pytest.mark.asyncio
-async def test_combined_scroll_keeps_review_and_live_receipts_separate(tmp_path):
-    (tmp_path / "scroll-mode").write_text("combined", encoding="utf-8")
+@pytest.mark.parametrize("mode", ["combined", "control"])
+async def test_combined_scroll_keeps_review_and_live_receipts_separate(tmp_path, mode):
+    (tmp_path / "scroll-mode").write_text(mode, encoding="utf-8")
     fixture = MixedTurn(tmp_path)
     events = []
     turns = []
@@ -89,13 +100,16 @@ async def test_combined_scroll_keeps_review_and_live_receipts_separate(tmp_path)
         assert (receipt["calls"], receipt["changes"], receipt["errors"]) == (calls, changes, 0)
 
 
-@pytest.mark.parametrize("name", ["away", "inside", "closed", "step80"])
+@pytest.mark.parametrize("name", ["dwell", "away", "inside", "closed", "step80"])
 def test_scroll_rejects_wrong_recipient_and_no_movement(name):
     target = "preview" if name == "inside" else "chat"
     other = "chat" if name == "inside" else "preview"
     sample = {"wheel": {target: 100, other: 0, "other": 0},
-              "span": {target: 2700, other: 0}, "after": {"errors": 0}}
+              "span": {target: 2700, other: 0}, "after": {"errors": 0}, "mounted": name != "dwell"}
     check_scroll(name, sample)
+    if name == "dwell":
+        with pytest.raises(RuntimeError, match="mounted"):
+            check_scroll(name, dict(sample, mounted=True))
     sample["wheel"][other] = 98
     sample["wheel"][target] = 2
     with pytest.raises(RuntimeError, match="captured|Wheel left"):
@@ -201,7 +215,7 @@ def test_overlay_replay_is_opt_in_and_separate_from_stream_benchmark():
     assert desktop.electron == Path("electron.exe") and desktop.overlays and not desktop.offscreen
 
 
-@pytest.mark.parametrize("mode", ["live", "review", "large", "combined"])
+@pytest.mark.parametrize("mode", ["live", "review", "large", "combined", "control", "workspace"])
 def test_scroll_is_separate_from_overlay_and_stream_benchmarks(mode):
     args = parse_args(["desktop", "run", "--electron", "electron.exe", "--offscreen", "--scroll", mode,
                        "--page", "full"])
@@ -232,6 +246,18 @@ def test_reject_incompatible_probe_options(argv):
     with pytest.raises(SystemExit) as exc:
         parse_args(argv)
     assert exc.value.code == 2
+
+
+def test_caption_excludes_collapsed_controls_without_blocking_drag():
+    state = dict(active=True, viewport=520, width=520, height=40, buttons=[[26, 20], [62, 20], [316, 20]],
+                 holes=[[12, 6, 40, 34], [48, 6, 76, 34], [123, 4, 333, 36]])
+    assert caption_matches(state)
+    assert not caption_matches(dict(state, width=1280))
+    assert not caption_matches(dict(state, active=False))
+    assert not caption_matches(dict(state, buttons=[]))
+    assert not caption_matches(dict(state, holes=[[0, 0, 520, 40]]))
+    state["holes"][1] = [97, 6, 125, 34]
+    assert not caption_matches(state)
 
 
 def overlay_state(opened=False):

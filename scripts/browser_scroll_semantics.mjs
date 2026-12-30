@@ -15,6 +15,11 @@ export async function checkScrollSurfaces(browser, script, rows) {
         }
         :is(.a_column,[data-slot="conversation.chat.flow"]) > [data-chat-group-part="response"]:not([hidden]):not(:empty)
           + :not([hidden]):not(.a_running){--dsh-chat-flow-gap:12px}
+        :is(.a_column,[data-slot="conversation.chat.flow"]) > [data-chat-flow-kind="turn-process"]:not(:empty,:has(> [data-slot="conversation.chat.node"]:empty)) + :not([hidden]),
+        :is(.a_column,[data-slot="conversation.chat.flow"]) > [data-chat-flow-kind="turn-process"] + :not([hidden]):not([data-pending-steering]){--dsh-chat-flow-gap:16px}
+        .a_flowItem[data-chat-flow-kind="turn-tail"] + .a_running {display:none}
+        :where(.a_column > [data-slot="conversation.chat.flow"] > .a_flowItem[data-chat-flow-kind="steering"]) + .a_running {animation-name:entering}
+        .a_running + [data-pending-steering]{--dsh-chat-flow-gap:0px}
         .a_content > :not([hidden]):not(:empty) ~ :not([hidden]):not(:empty){margin-top:var(--dsh-chat-flow-gap,4px)}
         .tint{color:color-mix(in srgb,red,blue)}
       </style>
@@ -30,10 +35,88 @@ export async function checkScrollSurfaces(browser, script, rows) {
     const read = () => page.evaluate(() => Array.from(document.querySelectorAll(
       '#flow > *, #group > *, .b_details > div, .x_flatList > *'), el => getComputedStyle(el).marginTop));
     const before = await read();
+    // Measure the same sequence with native selectors first. Include an empty
+    // slot, searchable hidden rows, unkeyed plugins and a moving process header.
+    const sequence = () => page.evaluate(async () => {
+      const parent = document.createElement('div');
+      parent.setAttribute('data-slot','conversation.chat.flow');
+      parent.innerHTML = '<div class="a_flowItem"><div data-slot="conversation.chat.node"></div></div>' +
+        '<div data-chat-group-part="response">text</div><div>unkeyed</div>' +
+        '<div class="a_flowItem" data-chat-flow-kind="turn-process"><div data-slot="conversation.chat.node"></div></div>' +
+        '<div data-pending-steering>waiting</div>';
+      document.body.append(parent);
+      const [first, answer, unkeyed, header, pending] = parent.children;
+      const result = [];
+      async function record() {
+        await Promise.resolve();
+        result.push(Array.from(parent.children, el => getComputedStyle(el).marginTop));
+      }
+      await record();
+      first.firstChild.textContent = 'first';
+      await record();
+      first.setAttribute('hidden', 'until-found');
+      answer.setAttribute('hidden', '');
+      await record();
+      answer.removeAttribute('hidden');
+      answer.textContent = '';
+      await record();
+      answer.textContent = 'back';
+      header.firstChild.textContent = 'process';
+      await record();
+      header.firstChild.replaceChildren();
+      pending.removeAttribute('data-pending-steering');
+      await record();
+      parent.insertBefore(header, unkeyed);
+      await record();
+      header.remove();
+      await record();
+      answer.removeAttribute('data-chat-group-part');
+      await record();
+      parent.remove();
+      return result;
+    });
+    const native = await sequence();
+    const running = () => page.evaluate(async () => {
+      const column = document.createElement('div');
+      column.className = 'a_column';
+      column.innerHTML = '<div data-slot="conversation.chat.flow"><div class="a_flowItem" data-chat-flow-kind="turn-tail">end</div>' +
+        '<div class="a_running">working</div><div data-pending-steering>queued</div></div>';
+      document.body.append(column);
+      const flow = column.firstChild;
+      const [tail, status, pending] = flow.children;
+      const state = async () => {
+        await Promise.resolve();
+        const style = getComputedStyle(status);
+        return [style.display, style.animationName, getComputedStyle(pending).marginTop];
+      };
+      const results = [await state()];
+      tail.setAttribute('data-chat-flow-kind', 'steering');
+      results.push(await state());
+      column.classList.remove('a_column');
+      results.push(await state());
+      column.classList.add('a_column');
+      flow.insertBefore(document.createTextNode('between'), status);
+      results.push(await state());
+      flow.insertBefore(pending, status);
+      results.push(await state());
+      flow.append(pending);
+      status.removeAttribute('class');
+      results.push(await state());
+      status.className = 'a_running';
+      results.push(await state());
+      column.remove();
+      return results;
+    });
+    const nativeRunning = await running();
     await page.addScriptTag({content: script});
     await page.waitForFunction(() => document.querySelector('style[data-dsh-color-mix-fallback]') &&
       document.querySelector('#message').hasAttribute('data-dsh-host-gap-peer'));
     assert.deepEqual(await read(), before);
+    assert.deepEqual(await sequence(), native);
+    assert.deepEqual(await running(), nativeRunning);
+    const remaining = await page.locator('style[data-plugin="@deepseek-ai/dsh-client-ui-chat"]').evaluate(el =>
+      Array.from(el.sheet.cssRules, rule => rule.selectorText).filter(s => s?.includes(' + ') || s?.includes(' ~ ')));
+    assert.deepEqual(remaining, [], 'No list-wide sibling invalidation when the status is present');
     assert.equal(await page.locator('#foreign').evaluate(el => el.sheet.cssRules[0].selectorText),
       '.plugin_details > div + div');
     assert.deepEqual(await page.evaluate(async () => {
@@ -42,7 +125,7 @@ export async function checkScrollSurfaces(browser, script, rows) {
       document.body.append(parent);
       const state = async () => {
         await Promise.resolve();
-        return [msg.hasAttribute('data-dsh-host-gap-peer'), getComputedStyle(msg).marginTop];
+        return getComputedStyle(msg).marginTop;
       };
       const values = [await state()];
       msg.setAttribute('data-chat-flow-key', 'new');
@@ -62,7 +145,7 @@ export async function checkScrollSurfaces(browser, script, rows) {
       document.querySelectorAll('style[data-plugin]').forEach(s => s.remove());
       await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
       return [values, removed, document.querySelectorAll('[data-dsh-host-gap-peer]').length];
-    }), [[[true, '12px'], [false, '12px'], [true, '4px'], [false, '0px'], [true, '4px']], false, 0]);
+    }), [['12px', '12px', '4px', '0px', '4px'], false, 0]);
     rows.push({name:'scroll-gaps-preserve-mixed-children-and-release'});
 
     await page.evaluate(() => {

@@ -1123,77 +1123,146 @@ manager.install();
   const rowSelector = slotStates.map(([, attribute]) => '[' + attribute + ']').join(',');
   const markedRows = new Set();
   const slotRules = new Set();
-  // Unqualified sibling selectors in the pinned sheets also run on
-  // unrelated div siblings (e.g. every line in a diff). Keep their native
-  // ordering, visibility tests and specificity. Ordinary chat rows already
-  // carry a key. Mark only the extra children of the same containers.
+  // In Blink 108 an insertion at the end of the flow invalidates even the
+  // folded history for A ~ A and A + B. Keep the original right-hand tests
+  // and specificity. For A ~ A only the first matching child is exceptional.
   const peer = 'data-dsh-host-gap-peer';
-  const rowKey = 'data-chat-flow-key';
-  const peerGuard = ':where([' + rowKey + '], [' + peer + '])';
   const containers = new Map();
-  const peers = new Set();
-  let peerParents = '', detailsParents = '';
-  function markPeer(element) {
-    const selector = element.hasAttribute(rowKey) ? detailsParents : peerParents;
-    const mark = Boolean(selector && element.getRootNode() === document && element.parentElement?.matches(selector));
-    element.toggleAttribute(peer, mark);
-    if (mark) peers.add(element);
-    else peers.delete(element);
-  }
-  function indexParents() {
-    const selectors = [...new Set(containers.values())];
-    const next = selectors.join(', ');
-    if (next === peerParents) return;
-    peerParents = next;
-    detailsParents = selectors.filter(s => s.endsWith('_details')).join(', ');
-    for (const child of peers) markPeer(child);
-    if (peerParents) for (const parent of document.querySelectorAll(peerParents)) {
-      for (const child of parent.children) markPeer(child);
-    }
-  }
-  function collectPeers(record) {
-    if (!peerParents) return;
-    const {target, attributeName} = record;
-    if (attributeName === rowKey) markPeer(target);
-    if (attributeName === 'class' || attributeName === 'data-slot') {
-      if (target.childElementCount) {
-        const matches = target.matches(peerParents);
-        for (const child of target.children) if (matches || child.hasAttribute(peer)) markPeer(child);
-      }
-    } else if (record.type === 'childList') {
-      for (const node of record.addedNodes) {
-        if (node.nodeType !== 1) continue;
-        markPeer(node);
-        if (!node.childElementCount) continue;
-        if (node.matches(peerParents)) for (const child of node.children) markPeer(child);
-        for (const el of node.querySelectorAll(peerParents + ',[' + peer + ']')) {
-          if (el.hasAttribute(peer)) markPeer(el);
-          if (el.matches(peerParents)) for (const child of el.children) markPeer(child);
-        }
-      }
-    }
-  }
+  const markedParents = new Map();
+  const gapTests = new Map();
+  let peerParents = '', peersDirty = false;
   function narrowPeers(rule, original, plugin) {
     if (!original.includes(' + ') && !original.includes(' ~ ')) return original;
     if (plugin === '@deepseek-ai/dsh-client-ui-workspace' &&
         /^\.[\w-]+_flatList > \* \+ \*, .*_groupSection > \* \+ \*$/.test(original)) {
       return original.replaceAll(' > * + *', ' > :where(:not(:first-child))');
     }
+    const conditions = [];
+    let next = original;
+    const token = name => '[' + peer + '~="' + name + '"]';
+    const first = (scope, test) => {
+      const pair = scope + ' > ' + test + ' ~ ' + test;
+      if (original !== pair && !original.startsWith(pair + ', ')) return;
+      // Repeat the predicate in :is() to retain its specificity twice.
+      conditions.push({scope, test, name: 'first'});
+      next = next.replace(pair, scope + ' > ' + test + ':is(' + test + '):where(:not(' + token('first') + '))');
+    };
+    const after = (scope, test, name, weight) => {
+      const pair = scope + ' > ' + test + ' + ';
+      if (!original.includes(pair)) return;
+      conditions.push({scope, test, name});
+      next = next.replaceAll(pair, scope + ' > ' + token(name).repeat(weight));
+    };
     const details = /^(\.[\w-]+_details) > div \+ div$/.exec(original);
     if (plugin === '@deepseek-ai/dsh-client-ui-user-questions' && details && rule.style.marginTop === '12px') {
-      containers.set(rule, details[1]);
-      const guard = ':where([' + peer + '])';
-      return original.replace('div + div', 'div' + guard + ' + div' + guard);
+      conditions.push({scope: details[1], test: 'div', name: 'div'});
+      next = details[1] + ' > div:is(div):where(' + token('div') + ')';
     }
-    if (plugin !== '@deepseek-ai/dsh-client-ui-chat') return original;
-    const flow = original.match(/:is\(\.[\w-]+_column, \[data-slot="conversation\.chat\.flow"\]\)/);
-    const group = /^(\.[\w-]+_content) > :not\(\[hidden\]\):not\(:empty\) ~ :not\(\[hidden\]\):not\(:empty\)$/.exec(original);
-    if ((flow || group) && rule.cssText.includes('--dsh-chat-flow-gap')) {
-      const next = original.replace(/ ([+~>]) (?=:not\(\[hidden\]\))/g, ' $1 ' + peerGuard);
-      if (next !== original) containers.set(rule, flow?.[0] ?? group[1]);
-      return next;
+    if (plugin === '@deepseek-ai/dsh-client-ui-chat') {
+      // RunningStatus shares the flow parent with every past turn. Even one
+      // matching + .running rule enables sibling invalidation for that list.
+      const prefix = original.match(/(\.[\w-]+)_running\b/)?.[1];
+      if (prefix) {
+        const running = prefix + '_running';
+        const column = prefix + '_column';
+        const item = prefix + '_flowItem';
+        const flowSlot = '[data-slot="conversation.chat.flow"]';
+        const scope = ':is(' + column + ', ' + flowSlot + ')';
+        const tail = item + '[data-chat-flow-kind="turn-tail"]';
+        const steering = item + '[data-chat-flow-kind="steering"]';
+        if (original === tail + ' + ' + running) {
+          conditions.push({scope, test: tail, name: 'tail'});
+          next = running + token('tail').repeat(2);
+        } else if (original === ':where(' + column + ' > ' + flowSlot + ' > ' + steering + ') + ' + running) {
+          conditions.push({scope, test: steering, name: 'steering'});
+          next = ':where(' + column + ' > ' + flowSlot + ') > ' + running + ':where(' + token('steering') + ')';
+        } else if (original === running + ' + [data-pending-steering]') {
+          conditions.push({scope, test: running, name: 'running'});
+          next = token('running') + '[data-pending-steering]';
+        }
+      }
     }
-    return original;
+    if (plugin === '@deepseek-ai/dsh-client-ui-chat' && rule.cssText.includes('--dsh-chat-flow-gap')) {
+      const group = /^(\.[\w-]+_content) > /.exec(original);
+      if (group) first(group[1], ':not([hidden]):not(:empty)');
+      const flow = original.match(/:is\(\.[\w-]+_column, \[data-slot="conversation\.chat\.flow"\]\)/)?.[0];
+      if (flow) {
+        const names = original.match(/:not\((\.[\w-]+_textInteraction)\):not\((\.[\w-]+_flowItem):is\(/);
+        if (names) first(flow, ':not([hidden]):not(' + names[1] + '):not(' + names[2] + ':is(:empty, ' + slotStates[0][0] + '))');
+        after(flow, '[data-chat-group-part="response"]:not([hidden]):not(:empty)', 'answer', 3);
+        const process = '[data-chat-flow-kind="turn-process"]';
+        after(flow, process + ':not(:empty, ' + slotStates[0][0] + ')', 'filled', 3);
+        after(flow, process, 'process', 1);
+      }
+    }
+    if (conditions.length) {containers.set(rule, conditions); peersDirty = true;}
+    return next;
+  }
+  function syncPeers(parents) {
+    const stale = new Set(), next = new Map();
+    for (const parent of parents) {
+      for (const el of markedParents.get(parent) ?? []) stale.add(el);
+      markedParents.delete(parent);
+      if (!peerParents || parent.getRootNode() !== document || !parent.matches(peerParents)) continue;
+      const marked = new Set();
+      for (const [scope, tests] of gapTests) {
+        if (!parent.matches(scope)) continue;
+        for (const [test, name] of tests) {
+          for (let el = parent.firstElementChild; el; el = el.nextElementSibling) {
+            if (!el.matches(test)) continue;
+            const target = name === 'first' ? el : el.nextElementSibling;
+            if (!target) break;
+            marked.add(target);
+            if (!next.has(target)) next.set(target, new Set());
+            next.get(target).add(name);
+            if (name === 'first') break;
+          }
+        }
+      }
+      if (marked.size) markedParents.set(parent, marked);
+    }
+    for (const el of stale) if (!next.has(el)) el.removeAttribute(peer);
+    for (const [el, names] of next) {
+      const value = [...names].join(' ');
+      if (el.getAttribute(peer) !== value) el.setAttribute(peer, value);
+    }
+  }
+  function indexParents() {
+    peersDirty = false;
+    // The source sheet and its color fallback generally contain the same
+    // sibling tests. Evaluate them once, retaining both owners for removal.
+    gapTests.clear();
+    for (const conditions of containers.values()) for (const {scope, test, name} of conditions) {
+      if (!gapTests.has(scope)) gapTests.set(scope, new Map());
+      gapTests.get(scope).set(test, name);
+    }
+    peerParents = [...gapTests.keys()].join(', ');
+    const parents = new Set(markedParents.keys());
+    if (peerParents) for (const el of document.querySelectorAll(peerParents)) parents.add(el);
+    syncPeers(parents);
+  }
+  function collectPeers(record, parents) {
+    if (!peerParents) return;
+    const {target, attributeName} = record;
+    const add = parent => {
+      if (parent && (markedParents.has(parent) || parent.matches(peerParents))) parents.add(parent);
+    };
+    const el = target.nodeType === 1 ? target : target.parentElement;
+    if (!el) return;
+    // Only the container, its direct children and a row's direct slot can
+    // affect these predicates. Deep Markdown updates do not scan the flow.
+    if (record.type === 'childList' || attributeName === 'class' || attributeName === 'data-slot') add(el);
+    add(el.parentElement);
+    if (attributeName === 'data-slot' || el.matches(slot)) add(el.parentElement?.parentElement);
+    for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      const inspect = candidate => {
+        if (candidate.hasAttribute(peer)) candidate.removeAttribute(peer);
+        if (candidate.matches(peerParents)) parents.add(candidate);
+      };
+      inspect(node);
+      if (node.childElementCount) for (const child of node.querySelectorAll(peerParents + ',[' + peer + ']')) inspect(child);
+    }
   }
   // A later user or steering sibling hides the earlier message's actions.
   // Markdown edits below a row cannot change this sibling relationship.
@@ -1272,7 +1341,7 @@ manager.install();
   }
   function release(rule, row) {
     if (rule.selectorText === row.selector) rule.selectorText = row.original;
-    if (containers.delete(rule)) indexParents();
+    if (containers.delete(rule)) peersDirty = true;
     if (authoredRules.delete(rule) && !authoredRules.size) {
       for (const element of earlierRows) element.removeAttribute(earlier);
       earlierRows.clear();
@@ -1345,7 +1414,6 @@ manager.install();
       }
     }
     visit(rules);
-    indexParents();
   }
   function localizeNode(node) {
     if (!(node instanceof Element) || !node.sheet) return;
@@ -1363,11 +1431,11 @@ manager.install();
   const changes = new MutationObserver(records => {
     const dirty = new Set();
     const rows = new Set();
-    const parents = new Set();
+    const parents = new Set(), gapParents = new Set();
     for (const record of records) {
       const {target, addedNodes, removedNodes, attributeName, oldValue} = record;
       const nodes = [...addedNodes, ...removedNodes].filter(node => node.nodeType === 1);
-      collectPeers(record);
+      collectPeers(record, gapParents);
       if (slotRules.size) collectRows(record, nodes, rows);
       if (authoredRules.size) collectSiblings(record, nodes, parents);
       for (const binding of bindings) {
@@ -1384,8 +1452,8 @@ manager.install();
       else if (target.parentElement?.tagName === 'STYLE') localizeNode(target.parentElement);
       for (const node of addedNodes) localizeNode(node);
     }
-    if (peers.size && records.some(record => record.removedNodes.length)) {
-      for (const child of peers) if (child.getRootNode() !== document) markPeer(child);
+    if (records.some(record => record.removedNodes.length)) {
+      for (const parent of markedParents.keys()) if (parent.getRootNode() !== document) gapParents.add(parent);
     }
     for (const [rule, row] of localized) {
       const owner = row.sheet.ownerNode;
@@ -1393,6 +1461,8 @@ manager.install();
     }
     for (const binding of dirty) if (bindings.has(binding)) sync(binding);
     if (slotRules.size) for (const row of rows) if (row) updateRow(row);
+    if (peersDirty) indexParents();
+    else if (gapParents.size) syncPeers(gapParents);
     if (authoredRules.size && parents.size) {
       for (const row of earlierRows) {
         if (!row.isConnected || row.ownerDocument !== document || !row.matches(authored)) setEarlier(row, false);
@@ -1402,8 +1472,9 @@ manager.install();
   });
   function start() {
     for (const node of document.querySelectorAll('style,link[rel~="stylesheet"]')) localizeNode(node);
+    if (peersDirty) indexParents();
     changes.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
-      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll', 'data-slot', batch, 'data-chat-flow-kind', rowKey]});
+      attributeOldValue: true, attributeFilter: [overlay, following, 'class', 'data-conversation-scroll', 'data-slot', batch, 'data-chat-flow-kind', 'data-chat-group-part', 'hidden']});
     document.addEventListener('load', localizeLoaded, true);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});
@@ -1412,6 +1483,7 @@ manager.install();
     changes.disconnect();
     document.removeEventListener('load', localizeLoaded, true);
     for (const [rule, row] of localized) release(rule, row);
+    if (peersDirty) indexParents();
   });
   window.addEventListener('pageshow', event => {if (event.persisted) start();});
 })();

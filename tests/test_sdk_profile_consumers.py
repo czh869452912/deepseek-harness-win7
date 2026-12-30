@@ -172,6 +172,20 @@ def test_sdk_profile_requires_complete_values_runtime_and_closures(paired, monke
         oracle.validate_runtime(native, NATIVE_ROOT, sys.executable, source, expected_modules)
 
 
+@pytest.mark.parametrize('scenario', values.SCENARIOS)
+@pytest.mark.parametrize('module', ['dsh/fs/sandbox_current.py', 'dsh/sandbox/roots_current.py'])
+def test_sdk_import_audit_keeps_registered_sandbox_modules(paired, scenario, module):
+    source, original = paired
+    native = copy.deepcopy(original)
+    modules = native['captures'][scenario]['runtime']['modules']
+    del modules[module]
+    native['modules'][scenario] = dict(modules)
+    # sdk-minimal runs fs-local. The installation table imports the base sandbox too.
+    # A matching receipt and inventory cannot hide a missing registry import.
+    with pytest.raises(ValueError, match='SDK actual imported closure differs'):
+        oracle.validate_runtime(native, NATIVE_ROOT, sys.executable, source, native['modules'])
+
+
 @pytest.mark.parametrize('present', [False, True])
 def test_cancelled_sdk_observed_import_variants_preserve_approved_bytes(paired, present):
     source, original = paired

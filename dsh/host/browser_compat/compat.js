@@ -1144,6 +1144,46 @@ manager.install();
   const rowSelector = slotStates.map(([, attribute]) => '[' + attribute + ']').join(',');
   const markedRows = new Set();
   const slotRules = new Set();
+  // ConversationWidthControls publishes the column width on every frame of
+  // a sidebar slide. Blink 108 inherits the changing token through the whole
+  // transcript even while clamp() returns the same width. Only substitute
+  // equivalent inputs in the pinned body rule, leaving the root measurement,
+  // proportional range and user preference intact.
+  const bound = 'data-dsh-host-column-bound';
+  const columnRules = new Map();
+  const bounded = new Set();
+  function syncColumn(root) {
+    const width = root.hasAttribute('data-phase') && root.getRootNode() === document &&
+      root.style.getPropertyValue('--dsh-conversation-column-width').trim().match(/^(\d+)px$/);
+    const size = width && Number(width[1]) * 0.64;
+    const next = width && (size <= 680 ? 'min' : size >= 920 ? 'max' : '');
+    if (next) {
+      if (root.getAttribute(bound) !== next) root.setAttribute(bound, next);
+      bounded.add(root);
+    } else if (bounded.delete(root)) root.removeAttribute(bound);
+  }
+  const columns = new MutationObserver(records => {
+    for (const {target} of records) {
+      if (target.hasAttribute('data-phase') || bounded.has(target)) syncColumn(target);
+    }
+  });
+  function localizeColumn(rule, original, sheet) {
+    if (!/^\.[\w-]+_body$/.test(original) ||
+        rule.style.getPropertyValue('--dsh-chat-content-width').replace(/\s/g, '').replace('*0.64', '*.64') !==
+        'var(--dsh-chat-user-width,clamp(680px,calc(var(--dsh-conversation-column-width,0px)*.64),920px))') return;
+    const style = document.createElement('style');
+    const body = original + '[data-conversation-content][data-conversation-region="chat"]';
+    style.textContent = `
+      [${bound}="min"] > ${body} {--dsh-conversation-column-width: 0px}
+      [${bound}="max"] > ${body} {--dsh-conversation-column-width: 1437.5px}`;
+    document.head.append(style);
+    if (!columnRules.size) {
+      for (const root of document.querySelectorAll('[data-phase][style]')) syncColumn(root);
+      columns.observe(document, {subtree: true, attributes: true, attributeFilter: ['style', 'data-phase']});
+    }
+    columnRules.set(rule, style);
+    localized.set(rule, {original, sheet, owned: []});
+  }
   // In Blink 108 an insertion at the end of the flow invalidates even the
   // folded history for A ~ A and A + B. Keep the original right-hand tests
   // and specificity. For A ~ A only the first matching child is exceptional.
@@ -1362,6 +1402,12 @@ manager.install();
   }
   function release(rule, row) {
     if (rule.selectorText === row.selector) rule.selectorText = row.original;
+    columnRules.get(rule)?.remove();
+    if (columnRules.delete(rule) && !columnRules.size) {
+      columns.disconnect();
+      for (const root of bounded) root.removeAttribute(bound);
+      bounded.clear();
+    }
     if (containers.delete(rule)) peersDirty = true;
     if (authoredRules.delete(rule) && !authoredRules.size) {
       for (const element of earlierRows) element.removeAttribute(earlier);
@@ -1392,6 +1438,9 @@ manager.install();
         if (rule instanceof CSSGroupingRule) {visit(rule.cssRules); continue;}
         const original = rule.selectorText;
         if (!original || localized.has(rule)) continue;
+        if (plugin === '@deepseek-ai/dsh-client-ui-conversation' && owner?.dataset?.plugin) {
+          localizeColumn(rule, original, sheet);
+        }
         const narrowed = narrowPeers(rule, original, plugin);
         if (narrowed === original && !original.includes(':has(')) continue;
         // :has(~ :is(...)) and the replacement each have specificity 0,1,0.
@@ -1491,6 +1540,7 @@ manager.install();
       for (const node of addedNodes) localizeNode(node);
     }
     if (records.some(record => record.removedNodes.length)) {
+      for (const root of bounded) if (root.getRootNode() !== document) syncColumn(root);
       for (const parent of markedParents.keys()) if (parent.getRootNode() !== document) gapParents.add(parent);
     }
     for (const [rule, row] of localized) {
@@ -1535,8 +1585,15 @@ manager.install();
   const paused = 'data-dsh-host-paused-preview';
   const settled = 'data-dsh-host-closed-dock';
   const panelSelector = '[data-sidebar-right-panel]';
+  const ready = 'data-dsh-host-measured';
+  const later = '[data-review-view="unified"]:not([data-review-wrap]) > section > ' +
+    '[data-diff-line]:nth-child(n+65):nth-last-child(n+33)';
   const sheet = document.createElement('style');
   sheet.textContent = `
+    [data-changes-hover-preview] ${later}:not([${ready}]) {
+      content-visibility: auto;
+      contain-intrinsic-height: 22px;
+    }
     [${paused}],
     [data-sidebar-right-panel][aria-hidden="true"]:not([data-sidebar-right-open])[${settled}]
       [data-dockkit-host="dock"] :is(
@@ -1545,19 +1602,143 @@ manager.install();
       ) {
       display: none !important;
     }`;
-  let release;
+  // The wheel can start during the preview's 500 ms dwell. Blink may not
+  // deliver the actual pointer leave until *after* mounting the entire diff.
+  // Use the HoverCard's normal leave/enter path to restart just that dwell
+  // after scrolling, keeping the button clickable throughout the gesture.
+  let pending;
+  function deferPreview(button, scroll, event) {
+    if (pending?.button === button) {pending.extend(); return;}
+    pending?.clear();
+    const anchor = button.parentElement;
+    const pointer = {bubbles: true, pointerType: 'mouse', isPrimary: true,
+      clientX: event.clientX, clientY: event.clientY};
+    let timer;
+    function extend() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        clear();
+        if (anchor.isConnected && anchor.matches(':hover') &&
+            anchor.contains(document.elementFromPoint(pointer.clientX, pointer.clientY))) {
+          anchor.dispatchEvent(new PointerEvent('pointerover', pointer));
+        }
+      }, 180);
+    }
+    function clear() {
+      clearTimeout(timer);
+      scroll.removeEventListener('scroll', extend);
+      anchor.removeEventListener('pointerleave', clear);
+      anchor.removeEventListener('pointerdown', clear, true);
+      anchor.removeEventListener('click', clear, true);
+      pending = undefined;
+    }
+    pending = {button, clear, extend};
+    scroll.addEventListener('scroll', extend, {passive: true});
+    anchor.addEventListener('pointerleave', clear);
+    anchor.addEventListener('pointerdown', clear, true);
+    anchor.addEventListener('click', clear, true);
+    extend();
+    anchor.dispatchEvent(new PointerEvent('pointerout', {...pointer, relatedTarget: scroll}));
+  }
+  function previewCard() {
+    // HoverCard mounts a span directly on body. Avoid searching the entire
+    // transcript on every wheel tick when there is no preview.
+    for (let portal = document.body.lastElementChild; portal; portal = portal.previousElementSibling) {
+      if (portal.tagName !== 'SPAN') continue;
+      const preview = portal.querySelector('[data-changes-hover-preview]');
+      if (preview) return preview.parentElement;
+    }
+  }
+  // While "loading" grows into a full diff above its row, Blink can hit
+  // test the new height at the old top before the anchor is repositioned.
+  // Clip only that transient overflow. The card still measures at full size.
+  let loading;
+  function finishLoading() {
+    heights.disconnect();
+    if (loading && loading.card.style.clipPath === loading.clip) loading.card.style.removeProperty('clip-path');
+    loading = undefined;
+  }
+  const heights = new ResizeObserver(([entry]) => {
+    if (entry.target !== loading?.card) return;
+    if (!loading.status.isConnected) {finishLoading(); return;}
+    const height = entry.borderBoxSize[0].blockSize;
+    if (!height) return;
+    entry.target.style.clipPath = `inset(-32px -32px calc(100% - ${height + 8}px) -32px)`;
+    loading.clip = entry.target.style.clipPath;
+  });
+  // Only the unwrapped hover diff has fixed 22px single lines. Blink can
+  // lay out the visible text immediately. Restore normal sizing in batches,
+  // including the horizontal extent of long lines far outside the viewport.
+  let active, gesture;
+  function watchPreview(card) {
+    const preview = card.querySelector('[data-changes-hover-preview]');
+    const status = preview.querySelector(':scope > [role="status"]');
+    if (status && !card.style.clipPath) {
+      loading = {card, status};
+      heights.observe(card);
+    }
+    let frame, rows, index;
+    function measure() {
+      if (!card.isConnected || card.hasAttribute('data-closing') || card.hasAttribute(paused)) return;
+      const end = Math.min(index + 80, rows.length);
+      for (; index < end; index++) rows[index].toggleAttribute(ready, true);
+      if (index < rows.length) frame = requestAnimationFrame(measure);
+    }
+    function changed(records) {
+      cancelAnimationFrame(frame);
+      if (!rows || records.some(record => record.type === 'childList')) {
+        rows = preview.querySelectorAll(later);
+        index = 0;
+      }
+      // Give the first visible frame a chance to paint before measuring
+      // more rows. Dismissal or scrolling away cancels the remaining work.
+      if (index < rows.length) frame = requestAnimationFrame(() => {frame = requestAnimationFrame(measure);});
+    }
+    const contents = new MutationObserver(changed);
+    contents.observe(preview, {childList: true});
+    contents.observe(card, {attributeFilter: [paused, 'data-closing']});
+    changed();
+    return {card, dispose() {
+      cancelAnimationFrame(frame);
+      contents.disconnect();
+      finishLoading();
+      if (card.isConnected) for (const row of rows) row.removeAttribute(ready);
+    }};
+  }
+  function syncPreview() {
+    const card = previewCard();
+    if (active?.card === card) return;
+    active?.dispose();
+    active = card && watchPreview(card);
+    if (card) gesture?.pause();
+  }
+  const portals = new MutationObserver(syncPreview);
   function wheel(event) {
     if (!event.deltaY || event.ctrlKey || event.shiftKey) return;
-    const scroll = event.target.closest?.('[data-changed-files]')?.closest('[data-conversation-scroll]');
+    // A slow mount can delay the first wheel event until the compositor
+    // has already scrolled the triggering row out from under the pointer.
+    const scroll = event.target.closest?.('[data-conversation-scroll]');
     if (!scroll) return;
-    const card = document.querySelector('[data-changes-hover-preview]')?.parentElement;
-    if (!card || card.hasAttribute(paused)) return;
-    release?.();
+    let card = active?.card;
+    if (!card) {
+      const button = event.target.closest('[data-changed-files][data-single] button, [data-changed-files] li button');
+      if (!button || button.parentElement?.tagName !== 'SPAN') return;
+      if (event.deltaY < 0 ? scroll.scrollTop <= 0 : scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight) return;
+      deferPreview(button, scroll, event);
+    } else if (card.hasAttribute(paused)) return;
+    gesture?.clear();
     const {clientX, clientY} = event;
-    // Wait for an actual scroll. At a boundary the anchor stays put.
+    // A render already queued at dwell expiry can mount after the first
+    // scroll. Apply the same pause if it arrives during this gesture.
+    let scrolling = false;
+    function pause() {
+      if (!scrolling) return;
+      if (!card?.isConnected) card = active?.card;
+      card?.toggleAttribute(paused, true);
+    }
     function moved() {
-      if (!card.isConnected) {clear(); return;}
-      card.toggleAttribute(paused, true);
+      scrolling = true;
+      pause();
       clearTimeout(timer);
       timer = setTimeout(clear, 300);
     }
@@ -1572,11 +1753,11 @@ manager.install();
       clearTimeout(timer);
       scroll.removeEventListener('scroll', moved);
       document.removeEventListener('pointermove', resume, true);
-      card.removeAttribute(paused);
-      release = undefined;
+      card?.removeAttribute(paused);
+      gesture = undefined;
     }
     let timer = setTimeout(clear, 300);
-    release = clear;
+    gesture = {clear, pause};
   }
 
   // In the software renderer translated, visibility:hidden diffs and code
@@ -1601,6 +1782,8 @@ manager.install();
   });
   function start() {
     document.head.append(sheet);
+    syncPreview();
+    portals.observe(document.body, {childList: true});
     document.addEventListener('wheel', wheel, {capture: true, passive: true});
     for (const panel of document.querySelectorAll(panelSelector)) syncDock(panel);
     docks.observe(document, {subtree: true, attributes: true, attributeFilter: ['data-sidebar-right-open']});
@@ -1608,7 +1791,11 @@ manager.install();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true});
   else start();
   window.addEventListener('pagehide', () => {
-    release?.();
+    portals.disconnect();
+    pending?.clear();
+    gesture?.clear();
+    active?.dispose();
+    active = undefined;
     docks.disconnect();
     document.removeEventListener('wheel', wheel, true);
     sheet.remove();

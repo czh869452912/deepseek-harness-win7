@@ -28,6 +28,18 @@ export async function checkScrollSurfaces(browser, script, rows) {
         .x_flatList > * + *, .x_searchTree > [role=treeitem] + [role=treeitem], .x_groupSection > * + *{margin-top:2px}
       </style>
       <style id="foreign">.plugin_details > div + div{margin-top:12px}</style>
+      <style id="widths" data-plugin="@deepseek-ai/dsh-client-ui-conversation">
+        .c_body{
+          --dsh-chat-content-width:var(--dsh-chat-user-width,clamp(680px, calc(var(--dsh-conversation-column-width,0px) * .64), 920px));
+          --dsh-composer-card-max-width:calc(var(--dsh-chat-content-width) + 32px)
+        }
+      </style>
+      <div id="column" data-phase="active" style="--dsh-conversation-column-width:800px">
+        <div class="c_body" data-conversation-content data-conversation-region="chat">
+          <div style="width:var(--dsh-chat-content-width)"></div><div style="width:var(--dsh-composer-card-max-width)"></div>
+        </div>
+        <div style="width:var(--dsh-conversation-column-width)"></div>
+      </div>
       <div data-slot="conversation.chat.flow" id="flow"><div hidden>hidden</div><div class="a_flowItem"><div data-slot="conversation.chat.node"></div></div><div data-chat-flow-key="1" data-chat-group-part="response">answer</div><div id="message">plugin</div><div class="a_running">running</div></div>
       <div class="a_content" id="group"><div data-chat-flow-key="2">a</div><span></span><div>b</div></div>
       <div class="b_details"><div>a</div><span>b</span><div>c</div><div data-chat-flow-key="3">d</div></div>
@@ -108,12 +120,52 @@ export async function checkScrollSurfaces(browser, script, rows) {
       return results;
     });
     const nativeRunning = await running();
+    const widths = () => page.evaluate(async () => {
+      const column = document.getElementById('column'), chat = column.firstElementChild;
+      const dimensions = [];
+      for (const preference of [null, '748px', '810px', null]) {
+        column.style.setProperty('--dsh-chat-user-width', preference);
+        for (const width of [424, 1062, 1063, 1200, 1437, 1438, 1700, 800]) {
+          column.style.setProperty('--dsh-conversation-column-width', width + 'px');
+          await Promise.resolve();
+          dimensions.push([...chat.children, chat.nextElementSibling].map(el => el.getBoundingClientRect().width));
+        }
+      }
+      return dimensions;
+    });
+    const nativeWidths = await widths();
     await page.addScriptTag({content: script});
     await page.waitForFunction(() => document.querySelector('style[data-dsh-color-mix-fallback]') &&
       document.querySelector('#message').hasAttribute('data-dsh-host-gap-peer'));
     assert.deepEqual(await read(), before);
     assert.deepEqual(await sequence(), native);
     assert.deepEqual(await running(), nativeRunning);
+    const column = page.locator('#column');
+    const bound = () => column.getAttribute('data-dsh-host-column-bound');
+    assert.equal(await bound(), 'min');
+    assert.deepEqual(await widths(), nativeWidths);
+    assert.deepEqual(await column.evaluate(el => {
+      const state = () => el.getAttribute('data-dsh-host-column-bound');
+      window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}));
+      const hidden = state();
+      window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}));
+      return [hidden, state()];
+    }), [null, 'min']);
+    assert.deepEqual(await column.evaluate(async root => {
+      const values = [];
+      for (const value of ['1700px', '1450px', '1200px', '900px', 'calc(1px + 1500px)', '']) {
+        root.style.setProperty('--dsh-conversation-column-width', value);
+        await Promise.resolve();
+        values.push(root.getAttribute('data-dsh-host-column-bound'));
+      }
+      root.style.setProperty('--dsh-conversation-column-width', '900px');
+      return values;
+    }), ['max','max',null,'min',null,null]);
+    assert.equal(await bound(), 'min');
+    await page.locator('#widths').evaluate(el => {el.textContent = el.textContent.replace('680px', '630px');});
+    assert.equal(await bound(), null);
+    assert.equal(await column.locator('.c_body > div').first().evaluate(el => el.offsetWidth), 630);
+    rows.push({name:'scroll-stable-column-bounds-and-user-width'});
     const remaining = await page.locator('style[data-plugin="@deepseek-ai/dsh-client-ui-chat"]').evaluate(el =>
       Array.from(el.sheet.cssRules, rule => rule.selectorText).filter(s => s?.includes(' + ') || s?.includes(' ~ ')));
     assert.deepEqual(remaining, [], 'No list-wide sibling invalidation when the status is present');
@@ -148,6 +200,99 @@ export async function checkScrollSurfaces(browser, script, rows) {
     }), [['12px', '12px', '4px', '0px', '4px'], false, 0]);
     rows.push({name:'scroll-gaps-preserve-mixed-children-and-release'});
 
+    // A small scroll stays inside one file button. Its hover must be able
+    // to resume, but not after a click or a move away from the button.
+    await page.evaluate(() => {
+      document.body.innerHTML = `<div data-conversation-scroll style="height:260px;overflow:auto">
+        <div data-changed-files data-single><span id="anchor"><button style="height:180px">file</button></span></div>
+        <div style="height:800px"></div></div>`;
+      const anchor = document.querySelector('#anchor');
+      window.dwellEvents = [];
+      for (const type of ['pointerover','pointerout','click']) anchor.addEventListener(type, e => {
+        if (type === 'click' || !e.isTrusted) dwellEvents.push(type);
+      });
+    });
+    await page.locator('#anchor button').hover();
+    await page.mouse.wheel(0, 8);
+    await page.waitForFunction(() => window.dwellEvents.includes('pointerover'));
+    await page.mouse.wheel(0, 8);
+    await page.waitForFunction(() => window.dwellEvents.length === 3);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    assert.deepEqual(await page.evaluate(() => window.dwellEvents), ['pointerout','pointerover','pointerout','click']);
+    await page.mouse.wheel(0, 8);
+    await page.waitForFunction(() => window.dwellEvents.length === 5);
+    await page.mouse.move(450, 280);
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => window.dwellEvents.length), 5);
+    rows.push({name:'scroll-pending-preview-restart-and-cancel'});
+
+    // The widest line is neither at the top nor at the end. A permanent
+    // placeholder for it would silently shorten the horizontal scroll range.
+    await page.evaluate(() => {
+      const portal = document.createElement('span');
+      portal.id = 'diffPortal';
+      portal.innerHTML = `<div id="diffCard" style="position:fixed;top:8px;left:8px">
+        <div data-changes-hover-preview><p role="status">Loading</p></div></div>`;
+      document.body.append(portal);
+    });
+    await page.waitForFunction(() => document.querySelector('#diffCard').style.clipPath);
+    const initial = await page.evaluate(async () => {
+      const view = document.createElement('div');
+      view.setAttribute('data-review-view', 'unified');
+      view.style.cssText = 'display:grid;grid-template-columns:minmax(max-content,100%);width:260px;height:220px;overflow:auto';
+      const hunk = view.appendChild(document.createElement('section'));
+      for (let i=0; i<640; i++) {
+        const line = hunk.appendChild(document.createElement('div'));
+        line.setAttribute('data-diff-line', 'add');
+        line.style.cssText = 'font:14px/22px monospace;white-space:pre;min-height:22px';
+        line.textContent = i === 385 ? 'width-test'.repeat(21) : 'line-' + i;
+      }
+      const reference = view.cloneNode(true);
+      reference.id = 'fullDiff';
+      document.body.append(reference);
+      document.querySelector('#diffCard p').replaceWith(view);
+      document.querySelector('#diffCard').setAttribute('data-closing', '');
+      await Promise.resolve();
+      return [getComputedStyle(hunk.children[385]).contentVisibility, view.scrollHeight, reference.scrollHeight];
+    });
+    assert.deepEqual(initial, ['auto', 640*22, 640*22]);
+    await page.waitForTimeout(180);
+    assert.equal(await page.locator('#diffCard [data-dsh-host-measured]').count(), 0);
+    await page.locator('#diffCard').evaluate(card => card.removeAttribute('data-closing'));
+    await page.waitForFunction(() =>
+      getComputedStyle(document.querySelector('#diffCard section').children[385]).contentVisibility === 'visible');
+    const ranges = await page.evaluate(() => {
+      const ref = document.querySelector('#fullDiff'), view = document.querySelector('#diffCard [data-review-view]');
+      const range = new Range();
+      range.selectNodeContents(view);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      const copied = getSelection().toString();
+      getSelection().removeAllRanges();
+      return [view.scrollWidth === ref.scrollWidth, view.scrollWidth > 1000,
+        copied.includes('width-test'.repeat(21)), copied.includes('line-639'), document.querySelector('#diffCard').style.clipPath];
+    });
+    assert.deepEqual(ranges, [true,true,true,true,'']);
+    assert.deepEqual(await page.evaluate(() => {
+      const hunk = document.querySelector('#diffCard section');
+      const view = hunk.parentElement;
+      const style = () => getComputedStyle(hunk.children[105]).contentVisibility;
+      view.setAttribute('data-review-wrap', '');
+      const wrap = style();
+      view.removeAttribute('data-review-wrap');
+      view.setAttribute('data-review-view', 'split');
+      const split = style();
+      window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}));
+      const released = !hunk.querySelector('[data-dsh-host-measured]');
+      document.querySelector('#diffPortal').remove();
+      document.querySelector('#fullDiff').remove();
+      window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}));
+      return [wrap, split, released];
+    }), ['visible','visible',true]);
+    rows.push({name:'scroll-large-hover-preserves-offscreen-width-and-selection'});
+
     await page.evaluate(() => {
       document.body.innerHTML = `<style>
         [data-conversation-scroll]{width:400px;height:300px;overflow:auto}
@@ -160,7 +305,7 @@ export async function checkScrollSurfaces(browser, script, rows) {
         .tall{height:2000px}
       </style>
       <div data-conversation-scroll><div data-changed-files><button>Changes</button></div><div class="tall"></div></div>
-      <div id="portal"><div data-changes-hover-preview><div class="tall"></div></div></div>
+      <span><div id="portal"><div data-changes-hover-preview><div class="tall"></div></div></div></span>
       <div data-sidebar-right-panel="push" data-sidebar-right-open>
         <div id="dock" data-dockkit-host="dock">
           <div data-changes-review><div data-review-view><div class="tall"></div></div></div>

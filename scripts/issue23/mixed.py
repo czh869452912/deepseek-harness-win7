@@ -78,7 +78,12 @@ def history(ctx, sid):
 class MixedTurn:
     def __init__(self, out):
         self.out = out
-        self.mode = (out / "scroll-mode").read_text(encoding="utf-8")
+        mode = (out / "scroll-mode").read_text(encoding="utf-8")
+        self.combined = mode == "combined"
+        self.set_mode("large" if self.combined else mode)
+
+    def set_mode(self, mode):
+        self.mode = mode
         self.step = 0
         self.count = LIVE_CALLS if self.mode == "live" else REVIEW_FILES[self.mode]
 
@@ -106,27 +111,33 @@ class MixedTurn:
             yield dict(type="finish", reason=dict(kind="stop"))
             return
         name, args = self.tool()
-        call = dict(type="tool-call", id="live%d" % self.step, name=name, arguments=json.dumps(args))
+        call = dict(type="tool-call", id="%s%d" % (name, self.step), name=name, arguments=json.dumps(args))
         yield dict(type="block-start", index=2, blockType="tool-call")
         yield dict(type="tool-call-delta", index=2, id=call["id"], name=name, argumentsDelta=call["arguments"])
         yield dict(type="block-end", index=2, block=call)
         yield dict(type="finish", reason=dict(kind="tool-calls"))
 
+    async def run_turn(self, agent, number, start, receipt):
+        while not (self.out / start).exists():
+            if (self.out / "stop").exists():
+                return
+            await asyncio.sleep(.05)
+        agent.followup(create_user_message(dict(content=[dict(type="text", text="Continue the audit.")],
+                                                source=dict(kind="user"))))
+        await agent.whenIdle()
+        rows = [e for e in agent.session.events if e["data"].get("turn") == number]
+        calls = [e["data"]["message"] for e in rows if e["type"] == "tool/result"]
+        record = dict(last=rows[-1], calls=len(calls), errors=sum(bool(m.get("isError")) for m in calls),
+                      changes=sum(e["type"] == "workspace/changes" for e in rows))
+        tmp = self.out / "turn.tmp"
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        tmp.replace(self.out / receipt)
+
     async def run(self, agent):
         try:
-            while not (self.out / "begin").exists():
-                if (self.out / "stop").exists():
-                    return
-                await asyncio.sleep(.05)
-            agent.followup(create_user_message(dict(content=[dict(type="text", text="Continue the audit.")],
-                                                    source=dict(kind="user"))))
-            await agent.whenIdle()
-            rows = [e for e in agent.session.events if e["data"].get("turn") == TURNS + 1]
-            calls = [e["data"]["message"] for e in rows if e["type"] == "tool/result"]
-            record = dict(last=rows[-1], calls=len(calls), errors=sum(bool(m.get("isError")) for m in calls),
-                          changes=sum(e["type"] == "workspace/changes" for e in rows))
-            tmp = self.out / "turn.tmp"
-            tmp.write_text(json.dumps(record), encoding="utf-8")
-            tmp.replace(self.out / "turn.json")
+            await self.run_turn(agent, TURNS + 1, "begin", "turn.json")
+            if self.combined and not (self.out / "stop").exists():
+                self.set_mode("live")
+                await self.run_turn(agent, TURNS + 2, "begin-live", "live-turn.json")
         except Exception:
             (self.out / "turn-error.txt").write_text(traceback.format_exc(), encoding="utf-8")

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.issue23.fixture import exercise_overlays, history
-from scripts.issue23.mixed import history as mixed_history
+from scripts.issue23.mixed import LIVE_CALLS, TURNS, MixedTurn, history as mixed_history
 from scripts.issue23.overlays import check_snapshot
 from scripts.issue23.replay import parse_args
 from scripts.issue23.report import stats, summarize, validate
@@ -51,6 +51,42 @@ def test_scroll_history_uses_mixed_steps_and_paired_calls():
     assert emitted == [r["callId"] for r in rows("tool/call")]
     assert emitted == [r["message"]["toolCallId"] for r in rows("tool/result")]
     assert all(r["message"]["source"] == dict(kind="tool", callId=r["toolCallId"]) for r in rows("tool/result"))
+
+
+@pytest.mark.asyncio
+async def test_combined_scroll_keeps_review_and_live_receipts_separate(tmp_path):
+    (tmp_path / "scroll-mode").write_text("combined", encoding="utf-8")
+    fixture = MixedTurn(tmp_path)
+    events = []
+    turns = []
+
+    def followup(message):
+        turns.append(fixture.mode)
+        assert fixture.step == 0
+
+    async def finish():
+        turn = TURNS + len(turns)
+        for step in range(1, fixture.count + 1):
+            fixture.step = step
+            name, args = fixture.tool()
+            if len(turns) == 1:
+                assert name == "write" and len(args["content"].splitlines()) == 1400
+                events.append(dict(type="workspace/changes", data=dict(turn=turn)))
+            else:
+                assert name == "read" and args["file_path"] == "report.md"
+            events.append(dict(type="tool/result", data=dict(turn=turn, message={"isError": False})))
+        events.append(dict(type="turn/end", data=dict(turn=turn, reason=dict(kind="completed"))))
+
+    agent = SimpleNamespace(followup=followup, whenIdle=finish, session=SimpleNamespace(events=events))
+    (tmp_path / "begin").touch()
+    (tmp_path / "begin-live").touch()
+    await fixture.run(agent)
+    assert not (tmp_path / "turn-error.txt").exists()
+    assert turns == ["large", "live"]
+    for path, n, calls, changes in (("turn.json", 1, 1, 1), ("live-turn.json", 2, LIVE_CALLS, 0)):
+        receipt = json.loads((tmp_path / path).read_text(encoding="utf-8"))
+        assert receipt["last"]["data"]["turn"] == TURNS + n
+        assert (receipt["calls"], receipt["changes"], receipt["errors"]) == (calls, changes, 0)
 
 
 @pytest.mark.parametrize("name", ["away", "inside", "closed", "step80"])
@@ -165,7 +201,7 @@ def test_overlay_replay_is_opt_in_and_separate_from_stream_benchmark():
     assert desktop.electron == Path("electron.exe") and desktop.overlays and not desktop.offscreen
 
 
-@pytest.mark.parametrize("mode", ["live", "review", "large"])
+@pytest.mark.parametrize("mode", ["live", "review", "large", "combined"])
 def test_scroll_is_separate_from_overlay_and_stream_benchmarks(mode):
     args = parse_args(["desktop", "run", "--electron", "electron.exe", "--offscreen", "--scroll", mode,
                        "--page", "full"])

@@ -121,10 +121,54 @@ def exercise(mode, ev, call, wait, metric, snap, shot, result, data):
         for label, sample in result["scrollSamples"].items():
             check_scroll(label, sample)
 
-    def turn_ready():
+    def turn_ready(receipt):
         if (data / "turn-error.txt").exists():
             raise RuntimeError((data / "turn-error.txt").read_text(encoding="utf-8"))
-        return (data / "turn.json").is_file()
+        return (data / receipt).is_file()
+
+    def finish_turn(receipt, expected):
+        wait(lambda: turn_ready(receipt), 60)
+        turn = json.loads((data / receipt).read_text(encoding="utf-8"))
+        if (turn["last"]["type"] != "turn/end" or turn["last"]["data"]["reason"]["kind"] != "completed"
+                or turn["errors"] or turn["calls"] != expected):
+            raise RuntimeError("Mixed turn failed: %r" % turn)
+        return turn
+
+    offsets = "[%s.scrollTop,%s.scrollLeft]" % (review, review)
+
+    def open_review():
+        ev(row + ".scrollIntoView({block:'center'})")
+        time.sleep(.4)
+        press(row)
+        wait(lambda: ev("!!" + review + "?.querySelector('[data-diff-line]')"), 15)
+        time.sleep(1)
+        ev("(()=>{const d=%s;d.scrollTop=4450;d.scrollLeft=51})()" % review)
+        result["position"] = ev(offsets)
+
+    def close_review():
+        press(node("[data-sidebar-right-open] [data-sidebar-right-toggle]"))
+        wait(lambda: not ev("!!" + review), 8)
+
+    def live_turn(receipt):
+        # With a previous edit, scroll before opening, while open and after closing
+        # the same review, without ever pausing the real read calls.
+        for step in LIVE_STEPS:
+            wait(lambda: (data / ("step-%d" % step)).exists() or turn_ready(receipt), 60)
+            if turn_ready(receipt):
+                raise RuntimeError("Live turn ended before step %d" % step)
+            label = "step%d" % step
+            measure(label)
+            if turn_ready(receipt):
+                raise RuntimeError("Live turn ended during " + label)
+            if mode == "combined":
+                opened = result["scrollSamples"][label]["reviewOpen"] = ev("!!" + review)
+                if opened != (step == LIVE_STEPS[1]):
+                    raise RuntimeError("Unexpected review state at " + label)
+                if step == LIVE_STEPS[0]:
+                    open_review()
+                elif step == LIVE_STEPS[1]:
+                    close_review()
+        return finish_turn(receipt, LIVE_CALLS)
 
     result.update(scrollMode=mode, scrollSamples={})
     result["turn"] = json.loads((data / "state.json").read_text(encoding="utf-8"))
@@ -143,40 +187,30 @@ def exercise(mode, ev, call, wait, metric, snap, shot, result, data):
     result["history"] = snap()
     (data / "begin").touch()
     if mode == "live":
-        for step in LIVE_STEPS:
-            wait(lambda: (data / ("step-%d" % step)).exists() or turn_ready(), 60)
-            if turn_ready():
-                raise RuntimeError("Live turn ended before step %d" % step)
-            measure("step%d" % step)
-    wait(turn_ready, 60)
-    turn = result["followup"] = json.loads((data / "turn.json").read_text(encoding="utf-8"))
-    if (turn["last"]["type"] != "turn/end" or turn["last"]["data"]["reason"]["kind"] != "completed"
-            or turn["errors"] or turn["calls"] != REVIEW_FILES.get(mode, LIVE_CALLS)):
-        raise RuntimeError("Mixed turn failed: %r" % turn)
-    if mode == "live":
+        result["followup"] = live_turn("turn.json")
         validate()
         return
+    turn = result["followup"] = finish_turn("turn.json", REVIEW_FILES["large" if mode == "combined" else mode])
     if not turn["changes"]:
         raise RuntimeError("Missing workspace changes announcement")
     wait(lambda: ev("!!" + row), 15)
     time.sleep(1.2)
-    measure("before")
-    measure("away", hover("from-row"))
-    leave()
-    measure("after-hover")
-    hover("into-preview")
-    measure("inside", point(preview))
-    leave()
-    press(row)
-    wait(lambda: ev("!!" + review + "?.querySelector('[data-diff-line]')"), 15)
-    time.sleep(1)
-    ev("(()=>{const d=%s;d.scrollTop=4450;d.scrollLeft=51})()" % review)
-    offsets = "[%s.scrollTop,%s.scrollLeft]" % (review, review)
-    result["position"] = ev(offsets)
-    measure("open")
-    press(node("[data-sidebar-right-open] [data-sidebar-right-toggle]"))
-    wait(lambda: not ev("!!" + review), 8)
-    measure("closed")
+    if mode == "combined":
+        (data / "begin-live").touch()
+        result["liveFollowup"] = live_turn("live-turn.json")
+        measure("settled")
+    else:
+        measure("before")
+        measure("away", hover("from-row"))
+        leave()
+        measure("after-hover")
+        hover("into-preview")
+        measure("inside", point(preview))
+        leave()
+        open_review()
+        measure("open")
+        close_review()
+        measure("closed")
     press(node("[data-sidebar-right-expand]"))
     wait(lambda: ev("!!" + review), 12)
     result["restored"] = ev(offsets)

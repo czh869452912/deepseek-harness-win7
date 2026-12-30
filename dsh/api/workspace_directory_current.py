@@ -9,6 +9,35 @@ from dsh.host.native_command_current import run_native_command
 from dsh.workspace.current import fully_qualified_workspace_path
 
 
+# Match the upstream MyDocuments + DoNotVerify lookup on the host account.
+# Stock Win7 PowerShell runs on CLR 2, which lacks SpecialFolderOption. Use
+# the same Shell call as the .NET Framework overload, including redirection
+# and CSIDL_FLAG_DONT_VERIFY. Only the registry should create directories.
+_WINDOWS_DOCUMENTS = r"""
+$ErrorActionPreference = 'Stop'
+$folder = [Environment+SpecialFolder]::MyDocuments
+if ('System.Environment+SpecialFolderOption' -as [type]) {
+    $directory = [Environment]::GetFolderPath($folder, [Environment+SpecialFolderOption]::DoNotVerify)
+} else {
+    $shell = Add-Type -Namespace Dsh -Name Documents -PassThru -MemberDefinition '
+        [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+        public static extern int SHGetFolderPath(System.IntPtr owner, int folder, System.IntPtr token,
+            int flags, System.Text.StringBuilder path);'
+    $buffer = New-Object System.Text.StringBuilder 260
+    $csidl = [int]$folder -bor 0x4000
+    $hr = $shell::SHGetFolderPath([IntPtr]::Zero, $csidl, [IntPtr]::Zero, 0, $buffer)
+    if ($hr -ge 0) { $directory = $buffer.ToString() }
+}
+# PowerShell 2 can prepend a BOM to redirected console output. Write exactly
+# the path bytes so the first character is the drive letter or UNC separator.
+if ($directory) {
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $bytes = $utf8.GetBytes($directory)
+    [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+}
+"""
+
+
 def validate_documents_directory(directory,platform=None):
     platform=sys.platform if platform is None else platform
     if not fully_qualified_workspace_path(directory,platform):
@@ -30,11 +59,7 @@ async def default_workspace_directory(documents_directory,signal,internals=None)
     if directory is None:
         if platform=='darwin':command,args='osascript',['-e','POSIX path of (path to documents folder from user domain without folder creation)']
         elif platform=='win32':
-            # LEGAL_ADAPTATION: New-Object works on PowerShell 2, unlike ::new().
-            command,args='powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',
-                '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding; '
-                '[Environment]::GetFolderPath([Environment+SpecialFolder]::MyDocuments, '
-                '[Environment+SpecialFolderOption]::DoNotVerify)']
+            command,args='powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',_WINDOWS_DOCUMENTS]
         elif platform=='linux':command,args='xdg-user-dir',['DOCUMENTS']
         else:raise RuntimeError('system Documents directory is unavailable on '+platform)
         run=internals.get('run')

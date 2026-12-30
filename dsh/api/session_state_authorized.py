@@ -161,11 +161,17 @@ class SessionStateController:
         try:
             listener = self.listen(request['sessionId'], timer.signal)
             states = listener.observeStates(1000)
-            next_state = asyncio.ensure_future(states.__anext__())
             try:
                 while True:
                     try:
-                        observed = await asyncio.shield(next_state)
+                        if next_state is None:
+                            # Upstream consumes a ready first state before the next
+                            # timers phase. A task and shield would defer acceptance
+                            # across loop turns, letting a due timer discard it.
+                            # A suspended cold read still uses the armed deadline.
+                            observed = await states.__anext__()
+                        else:
+                            observed = await asyncio.shield(next_state)
                     except StopAsyncIteration:
                         timer.signal.throwIfAborted()
                         raise RemoteError('session/observation-ended', 'Session observation ended before a stopping state', {}) from None

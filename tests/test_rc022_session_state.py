@@ -97,6 +97,84 @@ def controller_fixture():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('pending,reason', [([], 'timeout'), (['question'], 'input-required')])
+async def test_immediate_live_state_precedes_the_next_timer_turn(monkeypatch, pending, reason):
+    ctx, abort, controller, calls = controller_fixture()
+    session = NS(id='target', seq=8, header=NS(cwd='C:/state'))
+    agent = NS(session=session, status='running', inbox=NS(nextTurn=[], nextStep=[]))
+    ctx.set_service('agents', NS(get=lambda _: agent))
+    steps = []
+
+    def events():
+        steps.append('sample')
+        return [dict(agentId='target', event='user-questions/request')] if pending else []
+
+    ctx.set_service('typertGateway', NS(getPendingRemoteEvents=events))
+    loop = asyncio.get_running_loop()
+    later = loop.call_later
+
+    def schedule(delay, callback, *args, **kwargs):
+        if delay != 0.025:
+            return later(delay, callback, *args, **kwargs)
+        # As in the upstream fake-timer tests, make the deadline due at the
+        # next timers phase, independently of wall time and Windows tick size.
+        steps.append('armed')
+        def expire():
+            steps.append('deadline')
+            callback(*args)
+        return later(0, expire, **kwargs)
+
+    monkeypatch.setattr(loop, 'call_later', schedule)
+    try:
+        value = await controller.wait(dict(sessionId='target', timeoutMs=25), abort.signal)
+        assert steps[:2] == ['armed', 'sample']
+        if not pending:
+            assert steps == ['armed', 'sample', 'deadline']
+        assert value['reason'] == reason
+        assert value['state'] == dict(cursor=7, active=True, running=True, queue=[], pendingInput=pending)
+        assert calls == [('target', -1, 7, 50, abort.signal)]
+        assert not abort.signal.aborted and agent.status == 'running'
+    finally:
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cancel_task', [False, True])
+async def test_cancel_during_initial_state_read_releases_the_listener(cancel_task):
+    ctx, abort, controller, calls = controller_fixture()
+    entered = asyncio.Event()
+    observed = []
+
+    async def read(_, signal):
+        observed.append(signal)
+        entered.set()
+        await signal.wait_aborted()
+        signal.throwIfAborted()
+
+    controller.readState = read
+    operation = asyncio.create_task(controller.wait(dict(sessionId='target'), abort.signal))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        if cancel_task:
+            operation.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await operation
+            assert not abort.signal.aborted
+        else:
+            primary = RuntimeError('caller cancelled')
+            abort.abort(primary)
+            with pytest.raises(RuntimeError) as caught:
+                await operation
+            assert caught.value is primary
+        assert len(observed) == 1 and observed[0].aborted
+        assert not calls
+    finally:
+        abort.abort()
+        await asyncio.gather(operation, return_exceptions=True)
+        await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
 async def test_wait_reports_timeout_before_first_state_and_preserves_unrelated_failure():
     for unrelated in (False, True):
         ctx, abort, controller, calls = controller_fixture()

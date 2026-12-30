@@ -152,7 +152,8 @@ export async function checkScrollSurfaces(browser, script, rows) {
       document.body.innerHTML = `<style>
         [data-conversation-scroll]{width:400px;height:300px;overflow:auto}
         #portal{position:fixed;top:350px;width:300px;left:20px}
-        [data-changes-hover-preview],[data-review-view]{height:120px;overflow:auto}
+        [data-changes-hover-preview],[data-review-view],[data-code-block-content]{height:120px;width:220px;overflow:auto}
+        [data-code-block-content] pre{height:1600px;width:800px}
         #dock{visibility:hidden;transition:visibility 0s linear 120ms}
         [data-sidebar-right-open] #dock{visibility:visible;transition:none}
         [data-sidebar-right-panel]{position:absolute;left:470px;top:0;width:240px}
@@ -161,7 +162,12 @@ export async function checkScrollSurfaces(browser, script, rows) {
       <div data-conversation-scroll><div data-changed-files><button>Changes</button></div><div class="tall"></div></div>
       <div id="portal"><div data-changes-hover-preview><div class="tall"></div></div></div>
       <div data-sidebar-right-panel="push" data-sidebar-right-open>
-        <div id="dock" data-dockkit-host="dock"><div data-changes-review><div data-review-view><div class="tall"></div></div></div></div>
+        <div id="dock" data-dockkit-host="dock">
+          <div data-changes-review><div data-review-view><div class="tall"></div></div></div>
+          <div data-textpreview-body><div data-code-preview><div data-code-block-content id="source"><pre>line 1</pre></div></div></div>
+          <div data-textpreview-body><div data-code-block-content id="markdown">other renderer</div></div>
+          <div data-sidebar-terminal><div data-code-block-content id="terminal">terminal</div></div>
+        </div>
         <div data-dockkit-host="float"><div data-changes-review><div data-review-view>float</div></div></div>
       </div>`;
     });
@@ -189,10 +195,17 @@ export async function checkScrollSurfaces(browser, script, rows) {
       return document.querySelector('#dock [data-review-view]').clientHeight;
     }, open);
     await page.locator('#dock [data-review-view]').evaluate(el => {el.scrollTop = 216;});
+    await page.locator('#source').evaluate(el => {el.scrollTop = 376; el.scrollLeft = 77;});
+    const sourceState = () => page.locator('#source').evaluate(el => [el.clientHeight, el.scrollTop, el.scrollLeft]);
+    const sourcePosition = [120, 376, 77];
+    assert.deepEqual(await sourceState(), sourcePosition);
     assert.equal(await toggle(false), 120);
     await page.waitForFunction(() => document.querySelector('#dock [data-review-view]').clientHeight === 0);
+    assert.equal((await sourceState())[0], 0, 'Closed source previews should leave layout after the slide');
+    assert.deepEqual(await page.locator('#terminal,#markdown').evaluateAll(els => els.map(el => el.clientHeight)), [120,120]);
     assert.equal(await page.locator('[data-dockkit-host="float"] [data-review-view]').evaluate(el => el.clientHeight), 120);
     assert.equal(await toggle(true), 120);
+    assert.deepEqual(await sourceState(), sourcePosition);
     assert.equal(await page.locator('#dock [data-review-view]').evaluate(el => el.scrollTop), 216);
     await toggle(false);
     await toggle(true);
@@ -209,6 +222,7 @@ export async function checkScrollSurfaces(browser, script, rows) {
       return [released, panel.hasAttribute(marker)];
     }), [true, true]);
     assert.equal(await toggle(true), 120);
+    assert.deepEqual(await sourceState(), sourcePosition);
     assert.equal(await page.locator('#dock [data-review-view]').evaluate(el => el.scrollTop), 216);
     assert.deepEqual(errors, []);
     rows.push({name:'scroll-review-wheel-boundary-and-dock-restoration'});

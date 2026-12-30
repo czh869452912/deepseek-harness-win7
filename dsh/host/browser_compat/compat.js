@@ -1539,7 +1539,10 @@ manager.install();
   sheet.textContent = `
     [${paused}],
     [data-sidebar-right-panel][aria-hidden="true"]:not([data-sidebar-right-open])[${settled}]
-      [data-dockkit-host="dock"] [data-changes-review] [data-review-view] {
+      [data-dockkit-host="dock"] :is(
+        [data-changes-review] [data-review-view],
+        [data-textpreview-body] [data-code-preview] [data-code-block-content]
+      ) {
       display: none !important;
     }`;
   let release;
@@ -1576,10 +1579,10 @@ manager.install();
     release = clear;
   }
 
-  // In the software renderer a translated, visibility:hidden diff still
-  // participates in ScrollLayer and Paint on every chat scroll. Retire only
-  // the docked diff box after the slide, leaving floating panes and tab
-  // state alone. Removing aria-hidden restores the box before the next slide.
+  // In the software renderer translated, visibility:hidden diffs and code
+  // previews still participate in ScrollLayer and Paint on every chat scroll.
+  // Hide the scrollport itself after the slide. Hiding its children instead
+  // would collapse the scroll range and discard the reader's position.
   function syncDock(panel) {
     panel.removeAttribute(settled);
     if (panel.hasAttribute('data-sidebar-right-open')) return;

@@ -12,7 +12,7 @@ import pytest
 from scripts.issue23.fixture import exercise_overlays, history
 from scripts.issue23.mixed import LIVE_CALLS, TURNS, MixedTurn, history as mixed_history
 from scripts.issue23.overlays import caption_matches, check_snapshot
-from scripts.issue23.replay import parse_args
+from scripts.issue23.replay import configure_viewport, parse_args
 from scripts.issue23.report import stats, summarize, validate
 from scripts.issue23.scroll import check_scroll
 
@@ -202,6 +202,31 @@ def test_ineligible_run(change):
     change(run)
     with pytest.raises(ValueError):
         validate(run)
+
+
+@pytest.mark.parametrize('mode,offscreen,overlays,scroll,waits', [
+    ('desktop', False, True, None, True),
+    ('desktop', False, False, 'workspace', True),
+    ('desktop', True, True, None, False),
+    ('desktop', False, False, None, False),
+    ('web', False, True, None, False),
+])
+def test_replay_resizes_visible_desktop_only_after_native_caption(mode, offscreen, overlays, scroll, waits):
+    args = SimpleNamespace(mode=mode, offscreen=offscreen, overlays=overlays, scroll=scroll)
+    events = []
+
+    def evaluate(script):
+        assert 'windowControlsOverlay' in script and 'data-windows-titlebar' in script
+        events.append('observe')
+        return len(events) == 2
+
+    def call(method, **params):
+        assert method == 'Emulation.setDeviceMetricsOverride'
+        assert params == dict(width=1280, height=800, deviceScaleFactor=1, mobile=False)
+        events.append('resize')
+
+    configure_viewport(args, evaluate, call)
+    assert events == (['observe', 'observe', 'resize'] if waits else ['resize'])
 
 
 def test_overlay_replay_is_opt_in_and_separate_from_stream_benchmark():

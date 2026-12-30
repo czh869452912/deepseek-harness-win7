@@ -79,6 +79,21 @@ def wait(test, timeout=60):
     raise TimeoutError(getattr(test, "__name__", "operation"))
 
 
+def configure_viewport(args, ev, call):
+    # A CDP target exists before Electron has published its native caption.
+    # Resizing at that point can leave Blink 108 emulating a window without a
+    # title bar. Require the real overlay before testing visible desktop UI.
+    if args.mode == "desktop" and not args.offscreen and (args.overlays or args.scroll):
+        def desktop_caption_ready():
+            return ev(
+                "document.readyState === 'complete' && !!navigator.windowControlsOverlay?.visible"
+                " && document.documentElement.hasAttribute('data-windows-titlebar')"
+            )
+
+        wait(desktop_caption_ready, 30)
+    call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+
+
 def interactions(ev, call, click, press, esc, shot, result, data):
     checks = result["checks"] = []
 
@@ -303,7 +318,7 @@ def run(args):
 
         if mode == "web":
             call("Page.navigate", url=url)
-        call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+        configure_viewport(args, ev, call)
         result["environment"] = ev(
             "({url:location.protocol,screen:[innerWidth,innerHeight],desktop:!!globalThis.__DSH_TRANSPORT__})"
         )

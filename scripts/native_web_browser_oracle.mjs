@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { closeOriginalBrowser, credentialFreeEnvironment, deferProviderOnboarding, isolatedBrowserArguments, navigateOriginalPage, reloadOriginalPage } from './browser_onboarding.mjs';
+import { closeOriginalBrowser, credentialFreeEnvironment, deferProviderOnboarding, isolatedBrowserArguments, waitForOriginalPageTarget, navigateOriginalPage, reloadOriginalPage } from './browser_onboarding.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const options = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, i, args) => {
@@ -33,7 +33,9 @@ function observeInspectReplies(connection, page) {
   connection.listeners.push(message => {
     if (message.method === 'Network.requestWillBeSent' && message.params.request.method === 'POST'
       && new URL(message.params.request.url).pathname.endsWith('/dynamicCordisRunner/resolveInspectQuery')) {
-      requests.set(message.params.requestId, JSON.parse(message.params.request.postData));
+      const request = JSON.parse(message.params.request.postData);
+      (report.inspectSubmissions ??= []).push({ page, requestId: request.payload.args.requestId });
+      requests.set(message.params.requestId, request);
     }
     if (message.method === 'Network.loadingFinished' && requests.has(message.params.requestId)) {
       const args = requests.get(message.params.requestId);
@@ -160,6 +162,20 @@ async function inspectStart(provider, method, input) {
 async function inspectResult(queryId) {
   return await until(async () => { const r = await command('inspect-result', { queryId }); return r.done && r; }, `Inspect ${queryId} through Tools`);
 }
+// Host completion can precede CDP delivery for an earlier request. The Client
+// and Host registries both correlate answers and cancellation by requestId.
+async function inspectRepliesFor(requestId, expected) {
+  const replies = await until(() => {
+    const rows = (report.inspectReplies ?? []).filter(row => row.request.payload.args.requestId === requestId);
+    return rows.length >= expected && rows;
+  }, `Inspect ${requestId} acknowledgements`);
+  assert.equal(replies.length, expected);
+  for (const { request, response } of replies) {
+    assert.equal(response.rpcId, request.rpcId);
+    assert.equal(response.result.ok, true);
+  }
+  return replies;
+}
 async function inspectQuery(provider, method, input) {
   const queryId = await inspectStart(provider, method, input);
   const result = await inspectResult(queryId);
@@ -182,11 +198,15 @@ async function inspectSeats(version) {
   report.steps.push({ step: `inspect-live-slots-theme-and-provider-${version ?? 'disposed'}`, passed: true });
 }
 async function inspectCancelled(method) {
-  const previousCalls = report.remoteCalls.resolveInspectQuery ?? 0;
   const queryId = await inspectStart('NativeProbe', method);
-  await until(async () => { const s = await command('snapshot'); return s.inspectPending.length === 1 && s.inspectActivity.some(row => row.kind === 'started' && row.method === method); }, `browser provider entered ${method}`);
+  const requestId = await until(async () => {
+    const s = await command('snapshot');
+    return s.inspectPending.length === 1 && s.inspectActivity.some(row => row.kind === 'started' && row.method === method)
+      && s.inspectPending[0];
+  }, `browser provider entered ${method}`);
   if (method !== 'wait') {
-    await until(() => (report.remoteCalls.resolveInspectQuery ?? 0) > previousCalls, `invalid/failed response sent for ${method}`);
+    const [reply] = await inspectRepliesFor(requestId, 1);
+    assert.equal(reply.response.result.value.accepted, false);
     assert.equal((await command('inspect-result', { queryId })).done, false, 'Non-valid page result claimed the query');
   }
   await command('inspect-cancel', { queryId });
@@ -196,9 +216,9 @@ async function inspectCancelled(method) {
   assert.equal(result.listeners, 0); assert.deepEqual((await command('snapshot')).inspectPending, []);
   if (method === 'wait') {
     await until(async () => (await command('snapshot')).inspectActivity.some(row => row.kind === 'cancelled' && row.method === method), 'Host resolved event aborted actual browser provider');
-    assert.equal(report.remoteCalls.resolveInspectQuery ?? 0, previousCalls, 'Cancelled browser query submitted a late result');
+    assert.ok(!report.inspectSubmissions.some(row => row.requestId === requestId), 'Cancelled browser query submitted a late result');
   }
-  (report.inspectResults ??= []).push({ queryId, provider: 'NativeProbe', method, cancelled: true, result });
+  (report.inspectResults ??= []).push({ queryId, requestId, provider: 'NativeProbe', method, cancelled: true, result });
   report.steps.push({ step: `inspect-${method}-pending-until-cancel-cleanup`, passed: true });
 }
 
@@ -295,7 +315,7 @@ try {
   browser.stderr.on('data', data => { browserErrors += data; });
   browser.on('error', error => { browserErrors += String(error); });
   const port = await until(async () => { try { return (await readFile(join(privateBrowser, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; } catch { return false; } }, 'Chromium DevTools port');
-  const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(row => row.type === 'page');
+  const target = await waitForOriginalPageTarget(port, until);
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((yes, no) => { socket.addEventListener('open', yes, { once: true }); socket.addEventListener('error', no, { once: true }); });
   cdp = new CDP(socket);
@@ -373,13 +393,14 @@ try {
     const missing = await inspectQuery('Slots', 'listSubTree', { root: 'native-nonexistent-slot' });
     assert.deepEqual(missing.requestedRoot, { name: 'native-nonexistent-slot', available: false });
     assert.deepEqual(missing.trees, []); assert.equal(missing.selected, undefined);
-    const before = report.remoteCalls.resolveInspectQuery;
+    const dispatched = async () => (await command('snapshot')).events.filter(row => row.event === 'cordis/inspect-query');
+    const before = await dispatched();
     const rejected = await inspectResult(await inspectStart('Slots', 'listSubTree', { unexpected: true }));
     assert.equal(rejected.isError, true); assert.match(rejected.error.message, /rejected input/);
-    assert.equal(report.remoteCalls.resolveInspectQuery, before, 'Invalid input reached the browser');
+    assert.deepEqual(await dispatched(), before, 'Invalid input reached the browser');
     report.steps.push({ step: 'original-client-inspect-five-providers-and-host-input-validation', passed: true });
     const secondTarget = await cdp.call('Target.createTarget', { url: 'about:blank' });
-    const targetRow = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(row => row.id === secondTarget.targetId), 'second real browser target');
+    const targetRow = await waitForOriginalPageTarget(port, until, secondTarget.targetId);
     const secondSocket = new WebSocket(targetRow.webSocketDebuggerUrl);
     await new Promise((yes, no) => { secondSocket.addEventListener('open', yes, { once: true }); secondSocket.addEventListener('error', no, { once: true }); });
     extraCdp = new CDP(secondSocket);
@@ -392,12 +413,12 @@ try {
     await navigateOriginalPage(extraCdp, until, boot.url);
     await until(() => extraCdp.evaluate('document.body?.innerText.includes("Into the Unknown")'), 'second original Client boot');
     await until(async () => (await command('snapshot')).inspectDirectory.filter(row => row.platform === 'client').length === 5 && (await command('snapshot')).inspectPending.length === 0, 'second Client manifest sync');
-    const previousReplies = report.inspectReplies?.length ?? 0;
     const queryId = await inspectStart('Theme', 'listTokens');
     const twoPageResult = await inspectResult(queryId);
     assert.equal(twoPageResult.isError, false);
-    await until(() => (report.inspectReplies?.length ?? 0) === previousReplies + 2, 'both original pages returned their own Theme result');
-    const replies = report.inspectReplies.slice(previousReplies);
+    const after = await dispatched();
+    assert.equal(after.length, before.length + 1);
+    const replies = await inspectRepliesFor(after[before.length].value.requestId, 2);
     assert.deepEqual(replies.map(row => row.page).sort(), ['first', 'second']);
     assert.deepEqual(replies.map(row => row.response.result.value.accepted).sort(), [false, true]);
     assert.equal(new Set(replies.map(row => row.request.payload.args.requestId)).size, 1);
@@ -547,6 +568,10 @@ try {
     for (const row of queries) assert.equal(resolved.filter(other => other.value.requestId === row.value.requestId).length, 1, 'Inspect request must settle exactly once');
     report.inspectSettlements = { requests: queries.length, resolved: resolved.length };
     await Promise.all([...replyJobs]);
+    for (const row of report.inspectResults.filter(item => item.cancelled)) {
+      const sent = report.inspectSubmissions.filter(item => item.requestId === row.requestId);
+      assert.equal(sent.length, row.method === 'wait' ? 0 : 1, `Unexpected submission for ${row.requestId}`);
+    }
   }
   for (const [path, hash] of Object.entries(report.inputSha256)) assert.equal(createHash('sha256').update(await readFile(join(root, path))).digest('hex'), hash, `Probe input changed during execution: ${path}`);
   report.passed = true;

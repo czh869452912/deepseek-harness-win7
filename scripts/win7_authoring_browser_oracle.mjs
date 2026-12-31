@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
-import {credentialFreeEnvironment, isolatedBrowserArguments, deferProviderOnboarding, navigateOriginalPage, closeOriginalBrowser} from './browser_onboarding.mjs';
+import {credentialFreeEnvironment, isolatedBrowserArguments, waitForOriginalPageTarget, deferProviderOnboarding, navigateOriginalPage, closeOriginalBrowser} from './browser_onboarding.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = Object.fromEntries(process.argv.slice(2).reduce((rows, value, index, all) => {
@@ -100,8 +100,8 @@ try {
     try {return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];}
     catch {return false;}
   }, 'browser endpoint');
-  const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
-  const socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
+  const target = await waitForOriginalPageTarget(port, until);
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((yes, no) => {socket.addEventListener('open', yes, {once: true}); socket.addEventListener('error', no, {once: true});});
   cdp = new CDP(socket);
   await cdp.call('Page.enable'); await cdp.call('Runtime.enable');

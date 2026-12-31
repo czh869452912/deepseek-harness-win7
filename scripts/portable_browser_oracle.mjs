@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
-import {closeOriginalBrowser, deferProviderOnboarding, isolatedBrowserArguments, navigateOriginalPage} from './browser_onboarding.mjs';
+import {closeOriginalBrowser, deferProviderOnboarding, isolatedBrowserArguments, waitForOriginalPageTarget, navigateOriginalPage} from './browser_onboarding.mjs';
 import {browserCompatibilityInput} from './browser_compat_input.mjs';
 import {deferCurrentProviderOnboarding} from './current_browser_onboarding.mjs';
 
@@ -108,7 +108,7 @@ try {
   report.moduleResponses = [];
   browser = spawn(resolve(options.browser), isolatedBrowserArguments(privateBrowser), {windowsHide: true});
   const port = await until(async () => {try {return (await readFile(join(privateBrowser, 'DevToolsActivePort'), 'utf8')).split('\n')[0];} catch {return false;}}, 'browser port');
-  const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(row => row.type === 'page');
+  const target = await waitForOriginalPageTarget(port, until);
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((yes, no) => {socket.addEventListener('open', yes, {once: true}); socket.addEventListener('error', no, {once: true});});
   cdp = new CDP(socket);

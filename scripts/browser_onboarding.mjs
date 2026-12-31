@@ -10,6 +10,19 @@ export function isolatedBrowserArguments(profile, networkLog) {
     ...(networkLog ? [`--log-net-log=${networkLog}`] : []), 'about:blank'];
 }
 
+// The upstream Web tests await a page before navigating. DevToolsActivePort
+// only announces the browser. Its initial page can appear in a later list.
+export function waitForOriginalPageTarget(port, waitFor, targetId) {
+  return waitFor(async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(5000)});
+    if (!response.ok) throw new Error('DevTools target list returned HTTP ' + response.status);
+    const targets = await response.json();
+    if (!Array.isArray(targets)) throw new Error('Expected a DevTools target list');
+    return targets.find(row => row.type === 'page' && (targetId === undefined || row.id === targetId)
+      && typeof row.webSocketDebuggerUrl === 'string' && row.webSocketDebuggerUrl.length > 0);
+  }, 'browser page target');
+}
+
 export async function reloadOriginalPage(connection, waitFor, parameters = {}) {
   const previous = await connection.evaluate('performance.timeOrigin');
   await connection.call('Page.reload', parameters);
@@ -33,6 +46,10 @@ export async function closeOriginalBrowser(connection, browser, waitFor) {
     try { await connection.call('Browser.close'); }
     catch (error) { if (connection.socket.readyState !== 3) throw error; }
     await waitFor(() => connection.socket.readyState === 3, 'original browser protocol disconnected');
+  }
+  if (!connection && browser?.exitCode === null && browser.signalCode === null) {
+    // Startup failed before a protocol connection could send Browser.close.
+    browser.kill();
   }
   if (browser?.exitCode === null) {
     try { await waitFor(() => browser.exitCode !== null || browser.signalCode !== null, 'browser launcher exited'); }

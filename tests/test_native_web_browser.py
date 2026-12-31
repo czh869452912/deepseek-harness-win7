@@ -75,5 +75,14 @@ def test_original_browser_native_host_cordis_lifecycle(tmp_path, inspect_mode, i
             'inspect-error-pending-until-cancel-cleanup',
             'inspect-after-real-reload-host-survives-client-provider-and-seats-retired'} <= steps
         assert report['inspectSettlements']['requests'] == report['inspectSettlements']['resolved']
+        cancelled = {row['method']: row['requestId'] for row in report['inspectResults'] if row.get('cancelled')}
+        assert set(cancelled) == {'wait', 'invalid', 'error'} and len(set(cancelled.values())) == 3
+        submitted = [row['requestId'] for row in report['inspectSubmissions']]
+        assert cancelled['wait'] not in submitted
+        for method in ('invalid', 'error'):
+            assert submitted.count(cancelled[method]) == 1
+            replies = [row for row in report['inspectReplies']
+                       if row['request']['payload']['args']['requestId'] == cancelled[method]]
+            assert len(replies) == 1 and replies[0]['response']['result']['value']['accepted'] is False
         assert report['remoteCalls']['syncInspectManifest'] and report['remoteCalls']['resolveInspectQuery']
     assert report['hostExitCode'] == 0

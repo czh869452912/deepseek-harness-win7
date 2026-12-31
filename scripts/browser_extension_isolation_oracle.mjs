@@ -4,7 +4,7 @@ import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {isolatedBrowserArguments} from './browser_onboarding.mjs';
+import {isolatedBrowserArguments, waitForOriginalPageTarget} from './browser_onboarding.mjs';
 
 const browserPath = process.argv[2];
 if (!browserPath || !process.argv[3]) throw new Error('Use <Chromium> <report.json>');
@@ -47,8 +47,8 @@ async function observe(disabled) {
   }
   try {
     const port = await until(async () => {try {return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];} catch {return false;}}, 'private CDP port');
-    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    socket = new WebSocket(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+    const target = await waitForOriginalPageTarget(port, until);
+    socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((yes, no) => {socket.addEventListener('open', yes, {once:true}); socket.addEventListener('error', no, {once:true});});
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data);

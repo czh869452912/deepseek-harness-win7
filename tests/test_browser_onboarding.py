@@ -217,3 +217,75 @@ console.log(JSON.stringify({actions, waits, failure}));
     assert report['actions'] == ['Browser.close']
     assert report['waits'][0] == {'label': 'original browser protocol disconnected', 'initially': False}
     assert report['failure'] == (None if disconnected else 'Timed out: original browser protocol disconnected')
+
+
+@pytest.mark.parametrize('scenario,attempts,failure', [
+    ('startup', 4, None),
+    ('second-page', 2, None),
+    ('absent', 4, 'Timed out: browser page target'),
+    ('http-error', 1, 'DevTools target list returned HTTP 503'),
+    ('malformed', 1, 'Expected a DevTools target list'),
+])
+def test_wait_for_connectable_browser_page(scenario, attempts, failure):
+    source = r'''
+import assert from 'node:assert/strict';
+const {waitForOriginalPageTarget} = await import(process.argv[1]);
+const scenario = process.argv[2];
+const first = {type: 'page', id: 'first', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/first'};
+const second = {type: 'page', id: 'second', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/second'};
+const lists = scenario === 'second-page' ? [[first], [first, second]] :
+  [[], [{...first, type: 'service_worker'}], [{...first, webSocketDebuggerUrl: ''}], [first]];
+let attempts = 0;
+globalThis.fetch = async (url, options) => {
+  assert.equal(url, 'http://127.0.0.1:9222/json/list');
+  assert.ok(options.signal instanceof AbortSignal);
+  attempts++;
+  if (scenario === 'http-error') return new Response(null, {status: 503});
+  if (scenario === 'malformed') return Response.json({});
+  return Response.json(scenario === 'absent' ? [] : lists[attempts - 1]);
+};
+const waitFor = async (read, label) => {
+  for (let i = 0; i < 4; i++) {
+    const target = await read();
+    if (target) return target;
+  }
+  throw new Error('Timed out: ' + label);
+};
+let target = null, failure = null;
+try { target = await waitForOriginalPageTarget('9222', waitFor, scenario === 'second-page' ? 'second' : undefined); }
+catch (error) { failure = error.message; }
+console.log(JSON.stringify({attempts, failure, target}));
+'''
+    result = subprocess.run([NODE, '--input-type=module', '-e', source.strip().replace('\n', ' '),
+                             (ROOT / 'scripts/browser_onboarding.mjs').as_uri(), scenario],
+                            capture_output=True, encoding='utf-8', timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report['attempts'] == attempts
+    assert report['failure'] == failure
+    if failure:
+        assert report['target'] is None
+    else:
+        identity = 'second' if scenario == 'second-page' else 'first'
+        assert report['target'] == dict(type='page', id=identity,
+                                        webSocketDebuggerUrl='ws://127.0.0.1:9222/devtools/page/' + identity)
+
+
+def test_close_unattached_browser_terminates_the_owned_launcher_before_waiting():
+    source = r'''
+import assert from 'node:assert/strict';
+const {closeOriginalBrowser} = await import(process.argv[1]);
+const actions = [];
+const browser = {exitCode: null, signalCode: null, kill() { actions.push('kill'); }};
+await closeOriginalBrowser(undefined, browser, async read => {
+  actions.push('wait');
+  assert.equal(await read(), false);
+  browser.signalCode = 'SIGTERM';
+  assert.equal(await read(), true);
+});
+assert.deepEqual(actions, ['kill', 'wait']);
+'''
+    result = subprocess.run([NODE, '--input-type=module', '-e', source.strip().replace('\n', ' '),
+                             (ROOT / 'scripts/browser_onboarding.mjs').as_uri()],
+                            capture_output=True, encoding='utf-8', timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr

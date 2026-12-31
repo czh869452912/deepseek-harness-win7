@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {dirname,join,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {closeOriginalBrowser,credentialFreeEnvironment,deferProviderOnboarding,isolatedBrowserArguments,navigateOriginalPage} from '../../browser_onboarding.mjs';
+import {closeOriginalBrowser,credentialFreeEnvironment,deferProviderOnboarding,isolatedBrowserArguments,waitForOriginalPageTarget,navigateOriginalPage} from '../../browser_onboarding.mjs';
 import {prepareDocuments,documentJourney} from './rc3_document_journey.mjs';
 import {applicationJourney} from './rc3_application_journey.mjs';
 import {browserCompatibilityInput} from '../../browser_compat_input.mjs';
@@ -197,7 +197,7 @@ async function phase(name){
     browser.stderr.on('data',value=>state.browserErrors+=value);
     const port=await until(async()=>{try{return (await readFile(join(browserHome,'DevToolsActivePort'),'utf8')).split('\n')[0];}catch{return false;}},'actual browser DevTools port');
     state.devToolsPort=port;
-    const target=(await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(value=>value.type==='page');
+    const target=await waitForOriginalPageTarget(port,until);
     const socket=new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolveSocket,reject)=>{socket.addEventListener('open',resolveSocket,{once:true});socket.addEventListener('error',reject,{once:true});});
     cdp=new CDP(socket);

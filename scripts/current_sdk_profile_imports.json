@@ -847,6 +847,7 @@
     "dsh/subprocess/local_authorized.py",
     "dsh/subprocess/service.py",
     "dsh/subprocess/types.py",
+    "dsh/subprocess/windows_process.py",
     "dsh/subprocess/winpty.py",
     "dsh/team/__init__.py",
     "dsh/team/agent_team.py",

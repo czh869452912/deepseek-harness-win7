@@ -15,6 +15,7 @@ import subprocess
 
 from dsh.sandbox.windows_acl import WinApi, JobLimit, P, D
 from dsh.subprocess.types import SubprocessOutcome
+from dsh.subprocess.windows_process import WindowsJobRange
 
 
 def native_directory():
@@ -36,14 +37,14 @@ def native_directory():
     return os.path.dirname(package.origin)
 
 
-class WinPtyTerminalHandle:
+class WinPtyTerminalHandle(WindowsJobRange):
     def __init__(self, spec, environment):
         directory = native_directory()
         # LOAD_WITH_ALTERED_SEARCH_PATH is available on unpatched Windows 7;
         # AddDllDirectory would require an additional OS update there.
         self.dll = c.CDLL(os.path.join(directory, 'winpty.dll'), winmode=0x8)
-        self.api = WinApi()
-        self.pty = self.job = self.process = self.input = None
+        super().__init__(WinApi())
+        self.pty = self.process = self.input = None
         self.output = None
         self._terminate_task = None
         self._write_lock = asyncio.Lock()
@@ -71,8 +72,6 @@ class WinPtyTerminalHandle:
         kernel.GetProcessId.argtypes, kernel.GetProcessId.restype = [P], D
         kernel.WriteFile.argtypes, kernel.WriteFile.restype = [P, P, D, P, P], c.c_int
         kernel.CancelIoEx.argtypes, kernel.CancelIoEx.restype = [P, P], c.c_int
-        kernel.TerminateJobObject.argtypes, kernel.TerminateJobObject.restype = [P, D], c.c_int
-        kernel.QueryInformationJobObject.argtypes, kernel.QueryInformationJobObject.restype = [P, c.c_int, P, D, P], c.c_int
         try:
             config = self.call('winpty_config_new', 0)
             try:
@@ -199,9 +198,7 @@ class WinPtyTerminalHandle:
             self.api.kernel.TerminateJobObject(self.job, 1)
 
     def close_native(self, keep_output=False):
-        if self.job:
-            self.api.CloseHandle(self.job)
-            self.job = None
+        self.close_job()
         if self.input:
             self.api.kernel.CancelIoEx(self.input, None)
             self.api.CloseHandle(self.input)
@@ -225,14 +222,11 @@ class WinPtyTerminalHandle:
         await asyncio.shield(self._terminate_task)
 
     async def _terminate(self):
-        if self.job:
-            self.api.check(self.api.kernel.TerminateJobObject(self.job, 1), 'TerminateJobObject')
-            values = c.create_string_buffer(48)
-            while True:
-                self.api.check(self.api.kernel.QueryInformationJobObject(self.job, 1, values, len(values), None), 'QueryInformationJobObject')
-                if c.c_ulong.from_buffer(values, 40).value == 0:
-                    break
-                await asyncio.sleep(.01)
+        # The shell can exit before its descendants. As for ordinary
+        # subprocesses, join both the Job and the captured process handles.
+        self.kill_range()
+        while self.range_alive():
+            await asyncio.sleep(.01)
         try:
             await self.done
         finally:

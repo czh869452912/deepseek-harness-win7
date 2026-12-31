@@ -152,3 +152,65 @@ async def test_output_backpressure_releases_during_termination_without_a_consume
     finally:
         if handle is not None:await handle.terminate()
         await ctx.fiber.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('observation_error', [False, True], ids=['pending', 'retry'])
+async def test_terminal_waits_for_job_member_signal_after_accounting_is_empty(tmp_path, monkeypatch, observation_error):
+    """A venv launcher can leave a descendant unsignaled after the Job count reaches zero."""
+    ctx = Context()
+    runtime = AuthorizedLocalSubprocessRuntime(ctx)
+    handle = None
+    release = False
+    try:
+        handle = await runtime.spawnTerminal(spec(tmp_path))
+        pidfile = tmp_path / 'child.pid'
+        code = "import os,time;open('child.pid','w',encoding='utf-8').write(str(os.getpid()));time.sleep(30)"
+        await handle.write('"' + sys.executable + '" -c "' + code + '"\r')
+        await until(lambda: pidfile.exists() and pidfile.read_text(encoding='utf-8'))
+        pid = int(pidfile.read_text(encoding='utf-8'))
+        api = handle.raw.api
+        wait = api.WaitForSingleObject
+        close = api.CloseHandle
+        observed = set()
+        closed = []
+
+        def member_wait(process, timeout):
+            # Keep the actual shell, Job and process list. Control only the
+            # instant when the captured child's handle reports its exit.
+            if api.kernel.GetProcessId(process) == pid:
+                observed.add(process)
+                if not release:
+                    if observation_error:
+                        ctypes.set_last_error(6)
+                        return 0xffffffff
+                    return 0x102
+            return wait(process, timeout)
+
+        def close_handle(value):
+            if value in observed:
+                closed.append(value)
+            return close(value)
+
+        monkeypatch.setattr(api, 'WaitForSingleObject', member_wait)
+        monkeypatch.setattr(api, 'CloseHandle', close_handle)
+        closing = handle.terminate()
+        await until(lambda: observed or closing.done())
+        assert observed and not closed
+        if observation_error:
+            with pytest.raises(OSError, match='WaitForSingleObject'):
+                await closing
+        else:
+            assert not closing.done() and closing is handle.terminate()
+        assert handle in runtime.terminals and not handle.quiescent
+        release = True
+        retry = handle.terminate()
+        assert (retry is not closing) == observation_error
+        await asyncio.wait_for(retry, 5)
+        assert len(closed) == 1 and set(closed) == observed
+        assert handle.quiescent and not runtime.terminals and handle.raw.job is None
+    finally:
+        release = True
+        if handle is not None:
+            await handle.terminate()
+        await ctx.fiber.dispose()

@@ -25,6 +25,20 @@ from dsh.llm.runtime_current import CurrentLlmRuntime
 from dsh.session.jsonl_backend_current import CurrentJsonlSessionPersistencePlugin
 
 
+async def _wait_for_observation(ready, deadline_message):
+    """Match machineCurrentCase: inspect the state before testing the deadline.
+
+    A delayed poll can resume after both settlement and the deadline. A separate
+    wait_for timer would cancel that poll without observing the settled state.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 3
+    while not ready():
+        if loop.time() > deadline:
+            raise RuntimeError(deadline_message)
+        await asyncio.sleep(.001)
+
+
 def legacy_lifecycle_notification(name, payload):
     """Project just the added creator field out of the old v3 DTO contract."""
     if name not in ('subagent/start', 'subagent/end'):
@@ -296,17 +310,22 @@ async def run(test,decode):
                         call=execute(args,run)
                         result=await ctx.get('agents').with_initiator_async(agent,call) if action.get('initiated',True) else await call
                         value=dict(result=result,deferred=deferred)
-                    elif method=='entered':
-                        deadline=asyncio.get_running_loop().time()+3
-                        while not any(n['name']=='agent/assistant-stream' and n['payload']['frame']['type']=='chunk' and n['payload']['frame']['chunk']['type']=='text-delta' for n in notifications):
-                            if asyncio.get_running_loop().time()>deadline:raise RuntimeError('Stream entry deadline')
-                            await asyncio.sleep(.001)
+                    elif method in ('entered', 'childEntered'):
+                        def has_delta():
+                            return any(
+                                n.get('name') == 'agent/assistant-stream'
+                                and (method == 'entered' or n['payload']['agent'] == action['id'])
+                                and n['payload']['frame']['type'] == 'chunk'
+                                and n['payload']['frame']['chunk']['type'] == 'text-delta'
+                                for n in notifications
+                            )
+                        await _wait_for_observation(
+                            has_delta, 'Stream entry deadline' if method == 'entered' else 'Child stream deadline')
                     elif method=='appendEvent':value=agent.session.append(action['type'],action['data'])
                     elif method=='goalSettled':
-                        deadline=asyncio.get_running_loop().time()+3
-                        while ctx.get('goals').get(agent)['phase']!=action['phase']:
-                            if asyncio.get_running_loop().time()>deadline:raise RuntimeError('Goal settlement deadline')
-                            await asyncio.sleep(.001)
+                        await _wait_for_observation(
+                            lambda: ctx.get('goals').get(agent)['phase'] == action['phase'],
+                            'Goal settlement deadline')
                         await agent.whenIdle()
                     elif method=='measure':value=ctx.get('tokenMeter').measure(agent.session,action.get('header'))
                     elif method=='meterProjections':value=ctx.get('sessionProjections').snapshot(agent.session,['tokenUsage','contextPressure','contextBreakdown'])
@@ -368,17 +387,14 @@ async def run(test,decode):
                         spec=dict(action['spec'],signal=AbortController().signal,request=dict(action['spec']['request'],parent=agent))
                         value=await ctx.get('subagents').startContinuable(spec)
                     elif method=='childIdle':
-                        async def closed():
-                            while ctx.get('agents').get(action['id']) is not None:await asyncio.sleep(.001)
-                        await asyncio.wait_for(closed(),3);await agent.whenIdle()
+                        await _wait_for_observation(
+                            lambda: ctx.get('agents').get(action['id']) is None,
+                            'Child settlement deadline')
+                        await agent.whenIdle()
                     elif method=='childObserve':
                         observed=await ctx.get('sessionQuery').observeSession(action['id'])
                         try:value=dict(header=observed.header.to_dict(),events=observed.events,inheritedEventCount=observed.inheritedEventCount)
                         finally:observed.dispose()
-                    elif method=='childEntered':
-                        async def entered():
-                            while not any(n.get('name')=='agent/assistant-stream' and n['payload']['agent']==action['id'] and n['payload']['frame']['type']=='chunk' and n['payload']['frame']['chunk']['type']=='text-delta' for n in notifications):await asyncio.sleep(.001)
-                        await asyncio.wait_for(entered(),3)
                     elif method=='childQuiescent':
                         child=ctx.get('agents').get(action['id']);await child.whenIdle()
                         value=dict(status=child.status,events=child.session.snapshotEvents(),inbox=ctx.get('sessionProjections').snapshot(child.session,['inbox'])['values']['inbox'])

@@ -35,6 +35,62 @@ def test_actual_source_machine_observation(case):
     assert execute(case,decode)==case['expected']
 
 
+@pytest.mark.asyncio
+async def test_machine_observation_rechecks_state_before_expiring(monkeypatch):
+    from scripts.oracles import agent_machine_current_python as machine
+
+    # A poll right at the deadline can yield once more. When it resumes late,
+    # a child that has already disappeared from the registry must be observed.
+    clock = SimpleNamespace(now=10.0)
+    clock.time = lambda: clock.now
+    polls = []
+
+    def disposed():
+        if not polls:
+            clock.now = 13.0
+            return False
+        return clock.now > 13.0
+
+    async def wake(delay):
+        assert not polls
+        polls.append(delay)
+        clock.now = 13.5
+
+    monkeypatch.setattr(machine, 'asyncio', SimpleNamespace(
+        get_running_loop=lambda: clock, sleep=wake))
+    await machine._wait_for_observation(disposed, 'Child settlement deadline')
+    assert polls == [.001]
+
+
+@pytest.mark.parametrize('method,deadline', [
+    ('childIdle', 'Child settlement deadline'),
+    ('childEntered', 'Child stream deadline'),
+])
+def test_machine_unobserved_child_reports_source_deadline(method, deadline):
+    # The registry still contains the parent, which has emitted no text.
+    case = dict(actions=[dict(method=method, id='machine')])
+    observed = execute(case, decode)
+    assert observed['results'] == [dict(
+        outcome='error', error=dict(name='Error', message=deadline))]
+
+
+@pytest.mark.asyncio
+async def test_machine_observation_propagates_cancellation():
+    from scripts.oracles import agent_machine_current_python as machine
+
+    polled = asyncio.Event()
+
+    def pending():
+        polled.set()
+        return False
+
+    task = asyncio.create_task(machine._wait_for_observation(pending, 'Child stream deadline'))
+    await asyncio.wait_for(polled.wait(), 3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 async def mount(tmp_path=None):
     ctx=Context()
     for plugin in (CurrentLlmRuntime,CurrentSessionPlugin,SessionProjectionsPlugin,CurrentSystemPrompt,ToolsPlugin,CurrentAgentPlugin):

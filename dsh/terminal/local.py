@@ -67,6 +67,9 @@ class LocalTerminalBackend:
             argv, cwd, config['rows'], config['cols'], config['disposeGraceMs'], env, spec.get('signal')))
         session = LocalTerminalSession(terminal, config)
         try:
+            # The startup caller owns cancellation until the shell is published.
+            # Preserve its reason even if it aborted during spawn_terminal.
+            check_signal(spec.get('signal'))
             # Silence is not proof of initialization: require a fresh nonce on
             # its own output line, which cannot be satisfied by the input echo.
             marker = '__DSH_READY_{}__'.format(uuid.uuid4().hex)

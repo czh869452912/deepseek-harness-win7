@@ -36,7 +36,10 @@ async def test_actual_winpty_keeps_directory_and_reset_starts_at_latest_session_
     await ctx.plugin(SandboxPolicyService, dict(mode='danger-full-access', workspaceRoot=str(tmp_path)))
     runtime = LocalSubprocessRuntime(ctx)
     await ctx.plugin(TerminalSessionService)
-    await ctx.plugin(AuthorizedLocalTerminalPlugin, dict(shellDialect='pwsh', idleSilenceMs=250,
+    # Match the upstream wait-for-abort case: the 700 ms deadline must fire
+    # during the send. Silence before that would open a gap between polls,
+    # where an already aborted send is rejected before writing.
+    await ctx.plugin(AuthorizedLocalTerminalPlugin, dict(shellDialect='pwsh', idleSilenceMs=1000,
                                                        pollIntervalMs=10, timeoutMs=10000))
     fiber = await ctx.plugin(AuthorizedPersistentPwshPlugin, dict(timeoutMs=10000))
     handle = await ctx.agents.create(dict(sessionId='native-directory', meta=dict(cwd=str(tmp_path)),

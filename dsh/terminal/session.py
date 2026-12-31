@@ -8,9 +8,9 @@ import asyncio
 import codecs
 import time
 
-from dsh.core.cancellation import aborted
+from dsh.core.cancellation import aborted, subscribe_abort
 from dsh.sdk.stdio import StdioInput
-from dsh.terminal.service import TerminalError, check_signal
+from dsh.terminal.service import TerminalError
 from dsh.terminal.text import TerminalSanitizer, BoundedTextBuffer, utf8_tail
 
 
@@ -102,8 +102,19 @@ class LocalTerminalSession:
             raise self.failure
         if self.active is not None:
             raise TerminalError('PTY session already has an active send or draining write', 'SEND_ACTIVE')
-        check_signal(request.get('signal'))
+        signal = request.get('signal')
+        if aborted(signal):
+            # LocalPtySession rejects an unstarted send as an unclassified
+            # AbortError. Only the owning tool can interpret its deadline.
+            error = RuntimeError('PTY send aborted before write')
+            error.name = 'AbortError'
+            raise error
         operation = SendOperation(self)
+        if signal is not None:
+            # Subscribe before scheduling the driver: cancellation may arrive
+            # after admission but before the driver gets its first turn.
+            detach = subscribe_abort(signal, lambda *_: operation.cancel())
+            operation.done.add_done_callback(lambda _: detach())
         self.active = operation
         self.last_output = time.monotonic()
         self.driver = asyncio.create_task(self.drive(operation, request))
@@ -113,12 +124,14 @@ class LocalTerminalSession:
         deadline = asyncio.get_running_loop().call_later(self.config['timeoutMs'] / 1000, operation.settle, 'timeout')
         try:
             text = request['text'] + ('\r' if request['submit'] else '')
+            # An asyncio.Event adapter may already be set while its listener
+            # is queued. Never submit that input to the shell.
+            if aborted(request.get('signal')):
+                operation.cancel()
             if text and not operation.cancel_requested:
                 await self.terminal.write(text)
             interrupted = False
             while not self.closing:
-                if aborted(request.get('signal')):
-                    operation.cancel()
                 if operation.cancel_requested and not interrupted:
                     interrupted = True
                     interrupt = getattr(self.terminal, 'interrupt', None)
